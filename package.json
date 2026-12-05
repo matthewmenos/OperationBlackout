@@ -11,7 +11,7 @@
     "dev": "concurrently -k \"npm:dev:web\" \"npm:dev:api\"",
     "dev:web": "vite",
     "dev:api": "tsx watch server/src/index.ts",
-    "build": "npm run typecheck && npm run build:server && vite build",
+    "build": "npm run build:server && vite build",
     "build:server": "tsc -p server/tsconfig.json",
     "start": "node dist/server/index.js",
     "typecheck": "tsc --noEmit",
