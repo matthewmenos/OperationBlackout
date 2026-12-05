@@ -70,7 +70,8 @@ Mobile multiplayer is not implemented yet.
 ## Vercel deployment
 
 Connect the repository to Vercel; `vercel.json` configures the Vite build and
-Node.js API function. Add these environment variables to the Vercel project:
+Node.js API functions for both top-level and nested `/api` routes. They share
+the Express API handler. Add these environment variables to the Vercel project:
 
 - `DATABASE_URL`: a PostgreSQL connection string. A pooled Neon connection
   string is recommended for serverless functions.
