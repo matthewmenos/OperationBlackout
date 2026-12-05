@@ -1,0 +1,1590 @@
+@import url('https://fonts.googleapis.com/css2?family=Black+Ops+One&family=JetBrains+Mono:wght@400;700&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #08111d; color: #e4edf5;
+    font-family: 'JetBrains Mono', monospace;
+    cursor: default; touch-action: none;
+    overscroll-behavior: none;
+    position: fixed;
+  }
+  canvas { display: block; }
+  button { font-family: inherit; }
+  #appRoot { display: contents; }
+
+  /* ============================== HUD ============================== */
+  #hud {
+    position: fixed; inset: 0; pointer-events: none; z-index: 10;
+    display: none;
+  }
+
+  /* Crosshair — dynamic spread */
+  .crosshair {
+    position: absolute; left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    width: 32px; height: 32px;
+    transition: transform 0.08s;
+  }
+  .crosshair span {
+    position: absolute; background: rgba(0,255,140,0.95);
+    box-shadow: 0 0 6px rgba(0,255,140,0.9);
+  }
+  .crosshair .ct-top { left: 50%; top: 0; width: 2px; height: 8px; transform: translateX(-50%); }
+  .crosshair .ct-bot { left: 50%; bottom: 0; width: 2px; height: 8px; transform: translateX(-50%); }
+  .crosshair .ct-left { top: 50%; left: 0; height: 2px; width: 8px; transform: translateY(-50%); }
+  .crosshair .ct-right { top: 50%; right: 0; height: 2px; width: 8px; transform: translateY(-50%); }
+  .crosshair .ct-dot {
+    left: 50%; top: 50%; width: 3px; height: 3px;
+    border-radius: 50%;
+    transform: translate(-50%,-50%);
+    background: rgba(0,255,140,1);
+    box-shadow: 0 0 4px rgba(0,255,140,0.9);
+  }
+
+  /* Bottom Left — Health & Armor */
+  .stats-panel {
+    position: absolute; bottom: 20px; left: 20px;
+    width: min(280px, 38vw);
+    pointer-events: none;
+  }
+  .stat-row { margin-bottom: 8px; }
+  .stat-label {
+    font-family: 'Black Ops One', sans-serif;
+    font-size: 11px; letter-spacing: 2px;
+    color: #aaa; margin-bottom: 3px;
+    text-shadow: 0 0 4px rgba(0,0,0,0.95);
+    display: flex; justify-content: space-between;
+  }
+  .stat-bar {
+    height: 8px; background: rgba(0,0,0,0.7);
+    border: 1px solid rgba(255,255,255,0.18);
+    position: relative; overflow: hidden;
+    backdrop-filter: blur(4px);
+  }
+  .stat-bar::after {
+    content: ''; position: absolute; inset: 0;
+    background-image: repeating-linear-gradient(90deg, transparent 0, transparent 8px, rgba(0,0,0,0.4) 8px, rgba(0,0,0,0.4) 9px);
+    pointer-events: none;
+  }
+  .stat-fill {
+    height: 100%; transition: width 0.2s;
+    box-shadow: 0 0 8px currentColor;
+  }
+  .health-fill { background: linear-gradient(90deg, #ff2a2a, #ff6b00); color: #ff2a2a; }
+  .armor-fill { background: linear-gradient(90deg, #2a8fff, #00d9ff); color: #2a8fff; }
+  .stat-value {
+    font-family: 'Black Ops One', sans-serif;
+    font-size: clamp(16px, 2vw, 20px); color: #fff;
+    text-shadow: 0 0 6px rgba(0,0,0,1);
+    margin-top: 1px;
+  }
+
+  /* Bottom Right — Weapon & Ammo */
+  .weapon-panel {
+    position: absolute; bottom: 20px; right: 20px;
+    text-align: right; pointer-events: none;
+  }
+  .weapon-name {
+    font-family: 'Black Ops One', sans-serif;
+    font-size: clamp(11px, 1.4vw, 14px); letter-spacing: 3px;
+    color: #bbb; margin-bottom: 4px;
+    text-shadow: 0 0 4px rgba(0,0,0,0.9);
+  }
+  .ammo-display {
+    font-family: 'Black Ops One', sans-serif;
+    font-size: clamp(36px, 5vw, 48px); color: #fff;
+    text-shadow: 0 0 8px rgba(0,0,0,1), 0 0 16px rgba(0,255,140,0.3);
+    line-height: 1;
+  }
+  .ammo-mag { color: #fff; }
+  .ammo-sep { color: #555; margin: 0 6px; font-size: 0.7em; }
+  .ammo-reserve { color: #888; font-size: 0.7em; }
+  .reload-prompt {
+    color: #ff6b00; font-size: 11px; letter-spacing: 2px;
+    margin-top: 4px; animation: pulse 1s infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* Top Center — Objective */
+  .objective {
+    position: absolute; top: 14px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.65);
+    border-left: 3px solid #00ff8c;
+    padding: 6px 14px;
+    font-size: 11px; letter-spacing: 2px;
+    text-shadow: 0 0 4px rgba(0,0,0,1);
+    backdrop-filter: blur(8px);
+    max-width: 90vw;
+    text-align: center;
+  }
+  .objective-label { color: #00ff8c; font-family: 'Black Ops One'; font-size: 10px; }
+  .objective-text { color: #fff; margin-top: 2px; font-size: 11px; }
+
+  /* Top Right — Game stats */
+  .game-stats {
+    position: absolute; top: 14px; right: 14px;
+    text-align: right; font-size: 10px; letter-spacing: 2px;
+    background: rgba(0,0,0,0.5);
+    border-right: 2px solid #ff6b00;
+    padding: 6px 12px;
+    backdrop-filter: blur(8px);
+  }
+  .stat-line { margin-bottom: 2px; text-shadow: 0 0 4px rgba(0,0,0,1); }
+  .stat-line span:first-child { color: #888; margin-right: 8px; }
+  .stat-line span:last-child { color: #fff; font-family: 'Black Ops One'; }
+
+  /* ============================== MINIMAP ============================== */
+  .minimap-container {
+    position: absolute; top: 14px; left: 14px;
+    width: 180px; height: 180px;
+    pointer-events: none;
+  }
+  .minimap-frame {
+    position: absolute; inset: 0;
+    border: 2px solid rgba(0, 255, 140, 0.6);
+    background: rgba(5, 12, 8, 0.8);
+    backdrop-filter: blur(8px);
+    box-shadow: 0 0 16px rgba(0,255,140,0.25), inset 0 0 16px rgba(0,255,140,0.1);
+    overflow: hidden;
+  }
+  .minimap-frame::before {
+    content: ''; position: absolute; inset: 0;
+    background-image:
+      linear-gradient(0deg, transparent 49%, rgba(0,255,140,0.15) 50%, transparent 51%),
+      linear-gradient(90deg, transparent 49%, rgba(0,255,140,0.15) 50%, transparent 51%);
+    pointer-events: none;
+  }
+  .minimap-frame::after {
+    content: ''; position: absolute; inset: 0;
+    background:
+      repeating-linear-gradient(0deg, transparent 0, transparent 16px, rgba(0,255,140,0.05) 16px, rgba(0,255,140,0.05) 17px);
+    animation: scan 3s linear infinite;
+    pointer-events: none;
+  }
+  @keyframes scan { 0% { transform: translateY(-100%); } 100% { transform: translateY(100%); } }
+  #minimapCanvas { width: 100%; height: 100%; display: block; }
+  .minimap-label {
+    position: absolute; top: -18px; left: 0;
+    font-family: 'Black Ops One'; font-size: 10px;
+    color: #00ff8c; letter-spacing: 3px;
+    text-shadow: 0 0 4px rgba(0,0,0,1);
+  }
+  .minimap-corner {
+    position: absolute; width: 8px; height: 8px;
+    border: 2px solid #00ff8c;
+  }
+  .mc-tl { top: -1px; left: -1px; border-right: none; border-bottom: none; }
+  .mc-tr { top: -1px; right: -1px; border-left: none; border-bottom: none; }
+  .mc-bl { bottom: -1px; left: -1px; border-right: none; border-top: none; }
+  .mc-br { bottom: -1px; right: -1px; border-left: none; border-top: none; }
+
+  /* ============================== WEATHER WIDGET ============================== */
+  .weather-widget {
+    position: absolute; top: 14px; left: 210px;
+    background: rgba(0,0,0,0.55);
+    border-left: 2px solid #00d9ff;
+    padding: 6px 12px;
+    font-size: 10px; letter-spacing: 1.5px;
+    backdrop-filter: blur(8px);
+    pointer-events: none;
+    max-width: calc(100vw - 460px);
+    overflow: hidden;
+  }
+  .wx-label { color: #00d9ff; font-family: 'Black Ops One'; font-size: 9px; letter-spacing: 2px; }
+  .wx-loc { color: #fff; font-family: 'Black Ops One'; font-size: 11px; margin-top: 2px; }
+  .wx-row { color: #aaa; font-size: 10px; margin-top: 2px; display: flex; gap: 8px; }
+  .wx-row span { color: #fff; }
+
+  /* Hit marker */
+  .hitmarker {
+    position: absolute; left: 50%; top: 50%;
+    transform: translate(-50%,-50%);
+    width: 28px; height: 28px;
+    opacity: 0; pointer-events: none;
+  }
+  .hitmarker.show { animation: hitmark 0.35s; }
+  .hitmarker::before, .hitmarker::after {
+    content:''; position:absolute; background:#fff; box-shadow:0 0 6px #fff;
+    width: 8px; height: 2px;
+  }
+  .hitmarker::before { top: 4px; left: 4px; transform: rotate(45deg); transform-origin: 0 0; }
+  .hitmarker::after { top: 4px; right: 4px; transform: rotate(-45deg); transform-origin: 100% 0; }
+  .hitmarker.head::before, .hitmarker.head::after { background: #ff2a2a; box-shadow: 0 0 8px #ff2a2a; }
+  @keyframes hitmark {
+    0% { opacity:0; transform: translate(-50%,-50%) scale(0.5);}
+    30% { opacity:1; transform: translate(-50%,-50%) scale(1);}
+    100% { opacity:0; transform: translate(-50%,-50%) scale(1.5);}
+  }
+
+  /* Damage indicator vignette */
+  .damage-overlay {
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse at center, transparent 35%, rgba(255,0,0,0.65) 100%);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.2s;
+  }
+  .damage-overlay.active { opacity: 1; }
+
+  /* Sniper scope overlay */
+  .scope-overlay {
+    --scope-size: min(68vw, 72vh);
+    --scope-radius: min(34vw, 36vh);
+    position: absolute; inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.12s;
+    z-index: 5;
+  }
+  .scope-overlay.show { opacity: 1; }
+  .scope-vignette {
+    position: absolute; inset: 0;
+    background: rgba(8, 17, 29, 0.14);
+    -webkit-mask: radial-gradient(circle at center, transparent 0, transparent var(--scope-radius), #000 calc(var(--scope-radius) + 1px));
+            mask: radial-gradient(circle at center, transparent 0, transparent var(--scope-radius), #000 calc(var(--scope-radius) + 1px));
+  }
+  .scope-circle {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: var(--scope-size);
+    height: var(--scope-size);
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    border: 2px solid rgba(150, 178, 160, 0.48);
+    box-shadow:
+      0 0 0 5px rgba(27, 46, 38, 0.44),
+      0 0 0 10px rgba(90, 110, 99, 0.24),
+      inset 0 0 32px rgba(0, 0, 0, 0.18),
+      inset 0 0 72px rgba(20, 60, 30, 0.06);
+  }
+  .scope-reticle {
+    position: absolute; inset: 0;
+    pointer-events: none;
+  }
+  .scope-reticle::before {
+    /* outer thin ring */
+    content: ''; position: absolute; inset: 12%;
+    border: 1px solid rgba(0, 255, 140, 0.25);
+    border-radius: 50%;
+  }
+  .reticle-h-l, .reticle-h-r, .reticle-v-t, .reticle-v-b {
+    position: absolute; background: rgba(0, 0, 0, 0.85);
+  }
+  .reticle-h-l { left: 12%; top: 50%; width: 30%; height: 1.5px; transform: translateY(-50%); }
+  .reticle-h-r { right: 12%; top: 50%; width: 30%; height: 1.5px; transform: translateY(-50%); }
+  .reticle-v-t { top: 12%; left: 50%; height: 30%; width: 1.5px; transform: translateX(-50%); }
+  .reticle-v-b { bottom: 12%; left: 50%; height: 30%; width: 1.5px; transform: translateX(-50%); }
+  .reticle-center {
+    position: absolute; left: 50%; top: 50%;
+    width: 2px; height: 2px;
+    background: #ff2a2a;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 0 4px rgba(255,42,42,0.8);
+  }
+  .reticle-mil {
+    position: absolute; left: 50%;
+    width: 8px; height: 1px;
+    background: rgba(0,0,0,0.7);
+    transform: translateX(-50%);
+  }
+  .reticle-mil-1 { top: 55%; }
+  .reticle-mil-2 { top: 60%; width: 12px; }
+  .reticle-mil-3 { top: 65%; }
+  .reticle-mil-4 { top: 70%; width: 12px; }
+  .reticle-range {
+    position: absolute;
+    left: 50%; top: 73%;
+    transform: translateX(-50%);
+    font-family: 'Black Ops One';
+    color: rgba(0, 80, 30, 0.75);
+    font-size: 10px;
+    letter-spacing: 2px;
+  }
+  .reticle-zoom {
+    position: absolute;
+    right: 14%; top: 50%;
+    transform: translateY(-50%);
+    font-family: 'Black Ops One';
+    color: rgba(0, 80, 30, 0.75);
+    font-size: 11px;
+    letter-spacing: 1px;
+  }
+  /* Hide regular crosshair when scoped */
+  .scope-overlay.show ~ .crosshair { opacity: 0; }
+
+  /* Directional damage indicators */
+  .dmg-indicator {
+    position: absolute; left: 50%; top: 50%;
+    width: 0; height: 0;
+    pointer-events: none;
+  }
+  .dmg-indicator-arrow {
+    position: absolute;
+    width: 80px; height: 30px;
+    left: 80px; top: -15px;
+    background: linear-gradient(90deg, transparent, rgba(255,0,0,0.7));
+    clip-path: polygon(0 50%, 30% 0, 100% 0, 70% 50%, 100% 100%, 30% 100%);
+    opacity: 0;
+    transition: opacity 0.4s;
+  }
+  .dmg-indicator-arrow.show { opacity: 1; }
+
+  /* Kill feed */
+  .kill-feed {
+    position: absolute; top: 70px; right: 14px;
+    width: 260px;
+    pointer-events: none;
+  }
+  .kill-entry {
+    background: rgba(0,0,0,0.6);
+    border-left: 2px solid #ff2a2a;
+    padding: 5px 10px;
+    margin-bottom: 5px;
+    font-size: 10px;
+    backdrop-filter: blur(4px);
+    animation: killFade 4s forwards;
+  }
+  @keyframes killFade {
+    0%,80% { opacity: 1; transform: translateX(0); }
+    100% { opacity: 0; transform: translateX(20px); }
+  }
+  .kill-entry .killer { color: #00ff8c; }
+  .kill-entry .victim { color: #ff6b6b; }
+  .kill-entry .weapon { color: #888; }
+
+  /* Score popup */
+  .score-popup {
+    position: absolute; left: 50%; top: 45%;
+    transform: translateX(-50%);
+    color: #ffce00; font-family: 'Black Ops One';
+    font-size: clamp(18px, 2.5vw, 24px); letter-spacing: 2px;
+    text-shadow: 0 0 8px rgba(0,0,0,1);
+    opacity: 0; pointer-events: none;
+    white-space: nowrap;
+  }
+  .score-popup.show { animation: scoreUp 1s forwards; }
+  @keyframes scoreUp {
+    0% { opacity: 0; transform: translate(-50%, 20px); }
+    30% { opacity: 1; transform: translate(-50%, 0); }
+    100% { opacity: 0; transform: translate(-50%, -30px); }
+  }
+
+  /* ============================== MENUS ============================== */
+  .menu-screen {
+    position: fixed; inset: 0; z-index: 100;
+    background:
+      radial-gradient(ellipse at 24% 32%, rgba(255,126,37,0.24), transparent 48%),
+      radial-gradient(ellipse at 78% 68%, rgba(0,190,255,0.16), transparent 52%),
+      linear-gradient(145deg, #101c2a 0%, #1b1a1b 52%, #09121e 100%);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    padding: 20px;
+    overflow-y: auto;
+  }
+  .menu-screen::before {
+    content: ''; position: absolute; inset: 0;
+    background-image:
+      repeating-linear-gradient(0deg, transparent 0, transparent 2px, rgba(255,255,255,0.02) 2px, rgba(255,255,255,0.02) 3px);
+    pointer-events: none;
+  }
+  .menu-content {
+    position: relative; z-index: 1; text-align: center; max-width: 800px;
+    width: 100%;
+  }
+  .mission-failed-message, .mission-complete-message {
+    letter-spacing: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+  .mission-failed-message { color: #c7d0d8; }
+  .mission-complete-message { color: #52ffc0; }
+  .menu-eyebrow {
+    color: #a7b3af;
+    font-size: 10px;
+    letter-spacing: 3px;
+    margin-bottom: 12px;
+  }
+  .menu-btn:focus-visible, .auth-panel button:focus-visible,
+  .auth-panel a:focus-visible, .auth-panel input:focus-visible {
+    outline: 2px solid #00ff8c;
+    outline-offset: 3px;
+  }
+  .auth-panel {
+    max-width: 520px;
+    padding: clamp(20px, 5vw, 36px);
+    border: 1px solid rgba(0,255,140,0.2);
+    background: rgba(5,9,8,0.92);
+    box-shadow: 0 24px 80px rgba(0,0,0,0.55);
+    text-align: left;
+  }
+  .auth-panel .game-title, .auth-panel .game-subtitle { text-align: center; }
+  .auth-intro, .auth-note {
+    color: #a7b3af;
+    font-size: 12px;
+    line-height: 1.7;
+    text-align: center;
+  }
+  .auth-panel label {
+    display: block;
+    color: #b7c4bf;
+    font-size: 10px;
+    letter-spacing: 2px;
+    margin: 14px 0 6px;
+  }
+  .auth-panel input {
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border: 1px solid rgba(255,255,255,0.18);
+    background: rgba(255,255,255,0.06);
+    color: #fff;
+    font: 14px 'JetBrains Mono', monospace;
+    user-select: text;
+  }
+  .auth-actions { display: grid; gap: 10px; margin-top: 18px; }
+  .auth-action {
+    display: grid;
+    place-items: center;
+    min-height: 46px;
+    border: 1px solid rgba(0,255,140,0.5);
+    background: rgba(0,255,140,0.1);
+    color: #effff7;
+    font: 700 11px 'JetBrains Mono', monospace;
+    letter-spacing: 2px;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .auth-action:hover { background: rgba(0,255,140,0.2); }
+  .auth-action.secondary {
+    border-color: rgba(255,255,255,0.18);
+    background: rgba(255,255,255,0.04);
+  }
+  .auth-message {
+    min-height: 20px;
+    margin: 12px 0;
+    color: #ffce00;
+    font-size: 11px;
+    line-height: 1.5;
+    text-align: center;
+  }
+  .auth-message[data-kind="error"] { color: #ff7b71; }
+  .profile-stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin: 20px 0;
+  }
+  .profile-stat {
+    padding: 12px 6px;
+    background: rgba(255,255,255,0.04);
+    text-align: center;
+  }
+  .profile-stat strong { display: block; color: #00ff8c; font-size: 20px; }
+  .profile-stat span { color: #9aa8a2; font-size: 9px; letter-spacing: 1px; }
+  .leaderboard { margin-top: 24px; }
+  .leaderboard h2 {
+    color: #e6eeea;
+    font: 16px 'Black Ops One', sans-serif;
+    letter-spacing: 2px;
+  }
+  .leaderboard-list { list-style: none; padding: 0; margin: 10px 0 0; }
+  .leaderboard-row {
+    display: grid;
+    grid-template-columns: 32px 1fr auto;
+    gap: 12px;
+    align-items: center;
+    padding: 10px 4px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    color: #d3ddd8;
+    font-size: 11px;
+  }
+  .leaderboard-rank { color: #ffce00; }
+  .leaderboard-score { color: #00ff8c; font-weight: 700; }
+
+  .game-title {
+    font-family: 'Black Ops One', sans-serif;
+    font-size: clamp(40px, 8vw, 96px);
+    letter-spacing: 6px;
+    color: #fff;
+    text-shadow:
+      0 0 20px rgba(255,107,0,0.5),
+      4px 4px 0 #2a1a10,
+      8px 8px 30px rgba(0,0,0,0.8);
+    margin-bottom: 4px;
+    line-height: 1;
+  }
+  .game-subtitle {
+    font-family: 'Black Ops One';
+    color: #ff6b00;
+    letter-spacing: clamp(4px, 1.5vw, 12px);
+    font-size: clamp(12px, 2vw, 20px);
+    margin-bottom: 30px;
+    text-shadow: 0 0 10px rgba(255,107,0,0.5);
+  }
+  .menu-divider {
+    width: 100px; height: 2px;
+    background: linear-gradient(90deg, transparent, #ff6b00, transparent);
+    margin: 0 auto 20px;
+  }
+
+  .menu-btn {
+    display: block;
+    background: rgba(0,0,0,0.6);
+    border: 1px solid rgba(255,107,0,0.4);
+    color: #fff;
+    font-family: 'Black Ops One';
+    font-size: clamp(14px, 1.8vw, 18px);
+    letter-spacing: 4px;
+    padding: 14px 40px;
+    margin: 10px auto;
+    width: clamp(240px, 60vw, 320px);
+    cursor: pointer;
+    transition: all 0.2s;
+    position: relative;
+    overflow: hidden;
+  }
+  .menu-btn::before {
+    content: ''; position: absolute; left: 0; top: 0;
+    width: 4px; height: 100%; background: #ff6b00;
+    transition: width 0.2s;
+  }
+  .menu-btn:hover, .menu-btn:active {
+    background: rgba(255,107,0,0.15);
+    border-color: #ff6b00;
+    color: #ffce00;
+    box-shadow: 0 0 20px rgba(255,107,0,0.3);
+  }
+  .menu-btn:hover::before { width: 100%; opacity: 0.2; }
+  .game-action:disabled { opacity: 0.6; cursor: progress; }
+
+  /* ============== SETTINGS MENU ============== */
+  .settings-content {
+    max-width: 700px;
+    width: 100%;
+  }
+  .settings-tabs {
+    display: flex;
+    justify-content: center;
+    gap: 0;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .set-tab {
+    background: rgba(0,0,0,0.4);
+    border: 1px solid rgba(255,255,255,0.15);
+    color: #999;
+    font-family: 'Black Ops One';
+    font-size: clamp(10px, 1.4vw, 12px);
+    letter-spacing: 2px;
+    padding: 10px 16px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .set-tab:hover { color: #fff; border-color: rgba(255,107,0,0.5); }
+  .set-tab.active {
+    color: #ffce00;
+    background: rgba(255,107,0,0.18);
+    border-color: #ff6b00;
+    box-shadow: inset 0 -2px 0 #ff6b00;
+  }
+  .settings-panel {
+    background: rgba(0,0,0,0.5);
+    border: 1px solid rgba(255,255,255,0.12);
+    padding: 18px 22px;
+    text-align: left;
+    max-height: 50vh;
+    overflow-y: auto;
+  }
+  .settings-hint {
+    color: #888; font-size: 10px;
+    letter-spacing: 1.5px;
+    margin-bottom: 12px;
+    text-align: center;
+  }
+  .bindings-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .binding-row {
+    display: flex; align-items: center; justify-content: space-between;
+    background: rgba(255,255,255,0.04);
+    padding: 8px 12px;
+    border-left: 2px solid rgba(0,255,140,0.4);
+    font-size: 11px;
+    letter-spacing: 1px;
+  }
+  .binding-label { color: #aaa; }
+  .binding-key {
+    background: rgba(255,206,0,0.15);
+    border: 1px solid rgba(255,206,0,0.4);
+    color: #ffce00;
+    font-family: 'Black Ops One';
+    padding: 3px 10px;
+    min-width: 60px;
+    text-align: center;
+    cursor: pointer;
+    font-size: 11px;
+    letter-spacing: 1px;
+    transition: all 0.15s;
+  }
+  .binding-key:hover { background: rgba(255,206,0,0.3); }
+  .binding-key.listening {
+    background: rgba(255,42,42,0.3);
+    border-color: #ff2a2a;
+    color: #ff6666;
+    animation: listenPulse 0.8s infinite;
+  }
+  @keyframes listenPulse {
+    0%,100% { box-shadow: 0 0 0 rgba(255,42,42,0); }
+    50% { box-shadow: 0 0 12px rgba(255,42,42,0.6); }
+  }
+  .menu-btn-small {
+    background: rgba(0,0,0,0.5);
+    border: 1px solid rgba(255,107,0,0.4);
+    color: #fff;
+    font-family: 'Black Ops One';
+    font-size: 11px;
+    letter-spacing: 2px;
+    padding: 8px 18px;
+    cursor: pointer;
+    margin: 0 auto;
+    display: block;
+    transition: all 0.15s;
+  }
+  .menu-btn-small:hover {
+    background: rgba(255,107,0,0.2);
+    border-color: #ff6b00;
+    color: #ffce00;
+  }
+
+  /* Settings rows (sliders, toggles) */
+  .setting-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 8px 4px;
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+  }
+  .setting-row label {
+    flex: 0 0 200px;
+    color: #aaa;
+    font-size: 11px;
+    letter-spacing: 1.5px;
+  }
+  .setting-row input[type=range] {
+    flex: 1;
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    background: rgba(255,107,0,0.2);
+    border-radius: 2px;
+    outline: none;
+  }
+  .setting-row input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px; height: 16px;
+    background: #ff6b00;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    cursor: pointer;
+    box-shadow: 0 0 6px rgba(255,107,0,0.6);
+  }
+  .setting-row input[type=range]::-moz-range-thumb {
+    width: 16px; height: 16px;
+    background: #ff6b00;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    cursor: pointer;
+  }
+  .setting-val {
+    flex: 0 0 60px;
+    text-align: right;
+    color: #ffce00;
+    font-family: 'Black Ops One';
+    font-size: 12px;
+  }
+  .toggle-btn {
+    flex: 0 0 60px;
+    background: rgba(255,42,42,0.15);
+    border: 1px solid rgba(255,42,42,0.4);
+    color: #ff6666;
+    font-family: 'Black Ops One';
+    font-size: 11px;
+    padding: 4px 12px;
+    cursor: pointer;
+    letter-spacing: 1px;
+  }
+  .toggle-btn.on {
+    background: rgba(0,255,140,0.15);
+    border-color: rgba(0,255,140,0.5);
+    color: #00ff8c;
+  }
+
+  @media (max-width: 700px) {
+    .bindings-grid { grid-template-columns: 1fr; }
+    .setting-row label { flex: 0 0 130px; font-size: 10px; }
+  }
+
+  /* ============== MULTIPLAYER LOBBY ============== */
+  .mp-cards {
+    display: flex; gap: 14px; justify-content: center;
+    margin: 18px 0;
+    flex-wrap: wrap;
+  }
+  .mp-card {
+    background: rgba(0,0,0,0.55);
+    border: 1px solid rgba(0,217,255,0.4);
+    color: #fff;
+    padding: 22px 26px;
+    cursor: pointer;
+    min-width: 200px;
+    text-align: center;
+    transition: all 0.18s;
+    font-family: 'Black Ops One', monospace;
+  }
+  .mp-card:hover {
+    background: rgba(0,217,255,0.15);
+    border-color: #00d9ff;
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(0,217,255,0.25);
+  }
+  .mp-card-icon {
+    font-size: 32px;
+    color: #00d9ff;
+    margin-bottom: 8px;
+    text-shadow: 0 0 14px rgba(0,217,255,0.6);
+  }
+  .mp-card-title {
+    font-size: 16px;
+    letter-spacing: 3px;
+    color: #fff;
+    margin-bottom: 6px;
+  }
+  .mp-card-sub {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: #888;
+    letter-spacing: 1px;
+    line-height: 1.4;
+  }
+  .mp-code-box {
+    background: rgba(0,0,0,0.6);
+    border: 2px solid rgba(0,217,255,0.5);
+    padding: 18px 24px;
+    margin: 16px auto;
+    max-width: 360px;
+    text-align: center;
+  }
+  .mp-code-label {
+    color: #00d9ff;
+    font-family: 'Black Ops One', monospace;
+    font-size: 10px;
+    letter-spacing: 4px;
+    margin-bottom: 8px;
+  }
+  .mp-code {
+    font-family: 'Black Ops One', monospace;
+    font-size: clamp(28px, 5vw, 42px);
+    letter-spacing: 8px;
+    color: #ffce00;
+    text-shadow: 0 0 16px rgba(255,206,0,0.6);
+    user-select: all;
+    margin-bottom: 10px;
+  }
+  .mp-copy-btn {
+    background: rgba(0,217,255,0.15);
+    border: 1px solid rgba(0,217,255,0.5);
+    color: #00d9ff;
+    font-family: 'Black Ops One', monospace;
+    font-size: 11px;
+    letter-spacing: 2px;
+    padding: 5px 16px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .mp-copy-btn:hover { background: rgba(0,217,255,0.3); }
+  .mp-copy-btn.copied {
+    background: rgba(0,255,140,0.2);
+    border-color: #00ff8c;
+    color: #00ff8c;
+  }
+  /* Mode picker */
+  .mp-mode-picker {
+    margin: 14px auto;
+    max-width: 460px;
+  }
+  .mp-mode-label {
+    color: #00d9ff;
+    font-family: 'Black Ops One', monospace;
+    font-size: 10px;
+    letter-spacing: 4px;
+    margin-bottom: 8px;
+    text-align: center;
+  }
+  .mp-mode-tabs {
+    display: flex; gap: 10px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .mp-mode-tab {
+    background: rgba(0,0,0,0.45);
+    border: 1px solid rgba(255,255,255,0.15);
+    color: #aaa;
+    font-family: 'Black Ops One', monospace;
+    padding: 10px 18px;
+    cursor: pointer;
+    flex: 1;
+    min-width: 160px;
+    text-align: center;
+    transition: all 0.15s;
+  }
+  .mp-mode-tab:hover { border-color: rgba(0,217,255,0.4); color: #fff; }
+  .mp-mode-tab.active {
+    background: rgba(0,217,255,0.18);
+    border-color: #00d9ff;
+    color: #ffce00;
+    box-shadow: 0 0 14px rgba(0,217,255,0.25);
+  }
+  .mp-mode-name {
+    font-size: 14px;
+    letter-spacing: 3px;
+  }
+  .mp-mode-desc {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9px;
+    color: #888;
+    letter-spacing: 1px;
+    margin-top: 4px;
+  }
+
+  /* Match HUD (DM only) */
+  .mp-match-hud {
+    position: absolute;
+    top: 8px; right: 14px;
+    background: rgba(0,0,0,0.55);
+    border: 1px solid rgba(255,42,42,0.4);
+    padding: 5px 10px;
+    font-family: 'Black Ops One', monospace;
+    font-size: 11px;
+    color: #fff;
+    letter-spacing: 2px;
+    z-index: 13;
+    backdrop-filter: blur(6px);
+    text-align: right;
+  }
+  .mp-match-hud-frag { color: #ffce00; font-size: 14px; }
+  .mp-match-hud-time { color: #00d9ff; font-size: 10px; margin-top: 2px; }
+
+  /* Respawn overlay */
+  .mp-respawn {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.75);
+    z-index: 60;
+    display: none;
+    flex-direction: column;
+    align-items: center; justify-content: center;
+    text-align: center;
+  }
+  .mp-respawn.show { display: flex; }
+  .mp-respawn-msg {
+    font-family: 'Black Ops One', monospace;
+    color: #ff2a2a;
+    font-size: clamp(28px, 5vw, 50px);
+    letter-spacing: 6px;
+    text-shadow: 0 0 16px rgba(255,42,42,0.6);
+    margin-bottom: 12px;
+  }
+  .mp-respawn-killer {
+    color: #ccc;
+    font-size: 12px;
+    letter-spacing: 2px;
+    margin-bottom: 18px;
+  }
+  .mp-respawn-timer {
+    font-family: 'Black Ops One', monospace;
+    color: #ffce00;
+    font-size: 60px;
+    letter-spacing: 8px;
+    text-shadow: 0 0 20px rgba(255,206,0,0.5);
+  }
+  .mp-respawn-sub {
+    color: #888; font-size: 11px;
+    letter-spacing: 3px;
+    margin-top: 14px;
+  }
+
+  /* === Quick Match === */
+  .mp-quick-list {
+    max-width: 480px; width: 100%;
+    margin: 10px auto;
+    background: rgba(0,0,0,0.4);
+    border: 1px solid rgba(0,217,255,0.2);
+    padding: 8px;
+    max-height: 340px;
+    overflow-y: auto;
+  }
+  .quick-status {
+    text-align: center;
+    color: #888;
+    font-family: 'Black Ops One', monospace;
+    font-size: 11px;
+    letter-spacing: 2px;
+    padding: 30px 10px;
+    line-height: 1.5;
+  }
+  .quick-status.error { color: #ff6666; }
+  .quick-lobby-row {
+    display: flex; align-items: center; gap: 10px;
+    width: 100%;
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(0,217,255,0.25);
+    color: #fff;
+    padding: 8px 12px;
+    margin-bottom: 4px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.12s;
+    text-align: left;
+  }
+  .quick-lobby-row:hover {
+    background: rgba(0,217,255,0.18);
+    border-color: #00d9ff;
+    transform: translateX(2px);
+  }
+  .ql-mode {
+    font-family: 'Black Ops One';
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 2px;
+    letter-spacing: 1.5px;
+    min-width: 56px;
+    text-align: center;
+  }
+  .ql-mode.coop { background: rgba(0,255,140,0.18); border: 1px solid #00ff8c; color: #00ff8c; }
+  .ql-mode.dm { background: rgba(255,42,42,0.18); border: 1px solid #ff2a2a; color: #ff6666; }
+  .ql-info { flex: 1; }
+  .ql-host {
+    font-family: 'Black Ops One';
+    color: #fff;
+    font-size: 12px;
+    letter-spacing: 1.5px;
+  }
+  .ql-code {
+    color: #888;
+    font-size: 9px;
+    letter-spacing: 1px;
+    margin-top: 2px;
+  }
+  .ql-players {
+    font-family: 'Black Ops One';
+    color: #ffce00;
+    font-size: 13px;
+    min-width: 40px;
+    text-align: right;
+  }
+  .mp-status {
+    color: #aaa;
+    font-size: 11px;
+    letter-spacing: 1.5px;
+    margin: 10px 0;
+    text-align: center;
+    min-height: 16px;
+  }
+  .mp-status.error { color: #ff6666; }
+  .mp-status.success { color: #00ff8c; }
+  .mp-roster {
+    background: rgba(0,0,0,0.4);
+    border: 1px solid rgba(255,255,255,0.1);
+    padding: 12px 18px;
+    max-width: 360px;
+    margin: 12px auto;
+  }
+  .mp-roster-label {
+    color: #00d9ff;
+    font-family: 'Black Ops One';
+    font-size: 10px;
+    letter-spacing: 3px;
+    margin-bottom: 8px;
+    text-align: center;
+  }
+  .mp-roster-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 8px;
+    background: rgba(255,255,255,0.04);
+    margin-bottom: 4px;
+    border-left: 2px solid;
+    font-size: 11px;
+  }
+  .mp-roster-row.you { border-left-color: #ffce00; }
+  .mp-roster-row.peer { border-left-color: #00ff8c; }
+  .mp-roster-row.host { border-left-color: #00d9ff; }
+  .mp-roster-name {
+    color: #fff;
+    font-family: 'Black Ops One';
+    letter-spacing: 1px;
+    flex: 1;
+  }
+  .mp-roster-tag {
+    font-size: 9px;
+    color: #888;
+    font-family: 'JetBrains Mono';
+    letter-spacing: 1px;
+  }
+  .mp-roster-ping {
+    color: #00ff8c;
+    font-family: 'JetBrains Mono';
+    font-size: 10px;
+  }
+  .mp-code-input-wrap {
+    text-align: center;
+    margin: 18px 0;
+  }
+  .mp-code-input {
+    background: rgba(0,0,0,0.5);
+    border: 2px solid rgba(0,217,255,0.4);
+    color: #ffce00;
+    font-family: 'Black Ops One', monospace;
+    font-size: clamp(24px, 5vw, 36px);
+    letter-spacing: 10px;
+    text-align: center;
+    padding: 12px 20px;
+    width: clamp(220px, 60%, 360px);
+    text-transform: uppercase;
+    outline: none;
+    transition: all 0.2s;
+  }
+  .mp-code-input:focus {
+    border-color: #00d9ff;
+    box-shadow: 0 0 16px rgba(0,217,255,0.4);
+  }
+
+  /* In-game multiplayer HUD */
+  .mp-squad-hud {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 6px;
+    z-index: 12;
+    pointer-events: none;
+    flex-wrap: wrap;
+    max-width: 60vw;
+    justify-content: center;
+  }
+  .mp-squad-hud:empty { display: none; }
+  .mp-mate {
+    background: rgba(0,0,0,0.55);
+    border: 1px solid rgba(0,255,140,0.4);
+    border-radius: 2px;
+    padding: 3px 8px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: #fff;
+    letter-spacing: 1px;
+    backdrop-filter: blur(6px);
+  }
+  .mp-mate.dead {
+    border-color: rgba(255,42,42,0.5);
+    color: #ff6666;
+    opacity: 0.6;
+  }
+  .mp-mate-name { font-family: 'Black Ops One'; margin-right: 6px; }
+  .mp-mate-hp { color: #00ff8c; }
+  .mp-mate.dead .mp-mate-hp { color: #ff6666; }
+  /* mobile: smaller squad HUD */
+  @media (max-width: 900px) {
+    .mp-squad-hud { top: 6px; gap: 4px; }
+    .mp-mate { font-size: 9px; padding: 2px 5px; }
+  }
+
+  /* Player nameplate (in-world above remote player heads) */
+  .mp-nameplate-floating {
+    position: absolute;
+    transform: translate(-50%, -100%);
+    pointer-events: none;
+    background: rgba(0,0,0,0.7);
+    border: 1px solid rgba(0,255,140,0.5);
+    padding: 2px 6px;
+    font-family: 'Black Ops One', monospace;
+    font-size: 10px;
+    color: #00ff8c;
+    letter-spacing: 1.5px;
+    white-space: nowrap;
+    text-shadow: 0 0 4px rgba(0,255,140,0.5);
+  }
+
+  .controls-info {
+    margin-top: 20px;
+    background: rgba(0,0,0,0.5);
+    border: 1px solid rgba(255,255,255,0.1);
+    padding: 16px 24px;
+    text-align: left;
+    font-size: 11px;
+    line-height: 1.7;
+    letter-spacing: 1px;
+  }
+  .controls-info h3 {
+    font-family: 'Black Ops One';
+    color: #00ff8c;
+    letter-spacing: 3px;
+    margin-bottom: 8px;
+    font-size: 13px;
+  }
+  .key {
+    display: inline-block;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.2);
+    padding: 1px 6px;
+    margin-right: 4px;
+    font-family: 'Black Ops One';
+    color: #ffce00;
+    min-width: 20px;
+    text-align: center;
+    font-size: 10px;
+  }
+
+  .overlay-message {
+    font-family: 'Black Ops One';
+    font-size: clamp(40px, 8vw, 64px);
+    letter-spacing: 8px;
+    margin-bottom: 16px;
+  }
+  .game-over-msg { color: #ff2a2a; text-shadow: 0 0 30px rgba(255,42,42,0.6); }
+  .victory-msg { color: #00ff8c; text-shadow: 0 0 30px rgba(0,255,140,0.6); }
+  .paused-msg { color: #ffce00; text-shadow: 0 0 30px rgba(255,206,0,0.5); }
+
+  .final-stats {
+    background: rgba(0,0,0,0.6);
+    border: 1px solid rgba(255,255,255,0.15);
+    padding: 20px 30px;
+    margin-bottom: 20px;
+    display: inline-block;
+  }
+  .final-stat-row {
+    display: flex; justify-content: space-between;
+    gap: 40px; margin: 6px 0;
+    font-size: 13px; letter-spacing: 2px;
+  }
+  .final-stat-row span:first-child { color: #888; }
+  .final-stat-row span:last-child { color: #fff; font-family: 'Black Ops One'; font-size: 18px; }
+
+  /* Muzzle flash overlay */
+  .muzzle-flash {
+    position: absolute;
+    bottom: 25%; right: 25%;
+    width: 100px; height: 100px;
+    background: radial-gradient(circle, rgba(255,230,150,1) 0%, rgba(255,140,0,0.7) 25%, rgba(255,80,0,0.3) 50%, transparent 70%);
+    opacity: 0;
+    pointer-events: none;
+    border-radius: 50%;
+    mix-blend-mode: screen;
+    transform: translate(0,0) scale(1);
+  }
+  .muzzle-flash.show { animation: flash 0.1s; }
+  @keyframes flash {
+    0% { opacity: 1; transform: scale(0.7); }
+    100% { opacity: 0; transform: scale(1.4); }
+  }
+
+  /* Wave announce */
+  .wave-announce {
+    position: absolute; left: 50%; top: 30%;
+    transform: translateX(-50%);
+    text-align: center;
+    opacity: 0;
+    pointer-events: none;
+    width: 100%;
+  }
+  .wave-announce.show { animation: waveAnn 3s forwards; }
+  @keyframes waveAnn {
+    0% { opacity: 0; transform: translate(-50%, 20px); }
+    20%,80% { opacity: 1; transform: translate(-50%, 0); }
+    100% { opacity: 0; transform: translate(-50%, -20px); }
+  }
+  .wave-label { font-family: 'Black Ops One'; color: #ff6b00; letter-spacing: 6px; font-size: 14px; }
+  .wave-num { font-family: 'Black Ops One'; color: #fff; font-size: clamp(40px, 7vw, 56px); letter-spacing: 4px; text-shadow: 0 0 20px rgba(255,107,0,0.6); }
+
+  /* === Kill Streak Banner (CoD multi-kill) === */
+  .kill-streak-banner {
+    position: absolute;
+    left: 50%; top: 22%;
+    transform: translate(-50%, -50%) scale(0.5);
+    text-align: center;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 14;
+    --ks-color: #ffce00;
+  }
+  .kill-streak-banner.show { animation: ksAnnounce 2.4s cubic-bezier(.2,.8,.2,1) forwards; }
+  @keyframes ksAnnounce {
+    0%   { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
+    15%  { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
+    25%  { opacity: 1; transform: translate(-50%, -50%) scale(1.0); }
+    80%  { opacity: 1; transform: translate(-50%, -50%) scale(1.0); }
+    100% { opacity: 0; transform: translate(-50%, -50%) scale(0.95); }
+  }
+  .ks-title {
+    font-family: 'Black Ops One', monospace;
+    color: var(--ks-color);
+    font-size: clamp(28px, 5.5vw, 56px);
+    letter-spacing: 8px;
+    text-shadow:
+      0 0 18px var(--ks-color),
+      0 0 36px var(--ks-color),
+      0 2px 0 #000,
+      0 -2px 0 #000,
+      2px 0 0 #000,
+      -2px 0 0 #000;
+    -webkit-text-stroke: 1px #000;
+  }
+  .ks-sub {
+    font-family: 'Black Ops One', monospace;
+    color: #fff;
+    font-size: clamp(11px, 1.6vw, 14px);
+    letter-spacing: 4px;
+    margin-top: 4px;
+    text-shadow: 0 0 8px rgba(0,0,0,0.9);
+  }
+
+  /* === Hit-direction indicator (red arc on screen edge) === */
+  .hit-dir-indicator {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 280px; height: 280px;
+    transform: translate(-50%, -50%) rotate(0rad);
+    pointer-events: none;
+    z-index: 8;
+    opacity: 0;
+  }
+  .hit-dir-indicator.show {
+    animation: hitDirShow 0.7s ease-out forwards;
+  }
+  @keyframes hitDirShow {
+    0%   { opacity: 0; }
+    15%  { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  .hit-dir-arc {
+    position: absolute;
+    left: 50%; top: 0;
+    width: 90px; height: 28px;
+    transform: translate(-50%, 0);
+    background: linear-gradient(to bottom,
+      rgba(255, 42, 42, 0.85) 0%,
+      rgba(255, 42, 42, 0.4) 60%,
+      rgba(255, 42, 42, 0) 100%);
+    border-radius: 50% 50% 50% 50% / 100% 100% 0 0;
+    border-top: 2px solid rgba(255, 80, 80, 0.95);
+    filter: drop-shadow(0 0 8px rgba(255,42,42,0.8));
+  }
+
+  /* === Killcam-lite === */
+  .killcam {
+    position: absolute;
+    left: 50%; top: 65%;
+    transform: translate(-50%, 0);
+    background: rgba(0,0,0,0.7);
+    border: 1px solid rgba(255, 42, 42, 0.6);
+    padding: 10px 26px;
+    text-align: center;
+    pointer-events: none;
+    z-index: 14;
+    opacity: 0;
+    backdrop-filter: blur(6px);
+  }
+  .killcam.show {
+    animation: killcamShow 4.5s ease-out forwards;
+  }
+  @keyframes killcamShow {
+    0%   { opacity: 0; transform: translate(-50%, 10px); }
+    8%   { opacity: 1; transform: translate(-50%, 0); }
+    90%  { opacity: 1; transform: translate(-50%, 0); }
+    100% { opacity: 0; transform: translate(-50%, -10px); }
+  }
+  .killcam-label {
+    font-family: 'Black Ops One', monospace;
+    color: #ff2a2a;
+    font-size: 11px;
+    letter-spacing: 4px;
+    margin-bottom: 4px;
+  }
+  .killcam-name {
+    font-family: 'Black Ops One', monospace;
+    color: #fff;
+    font-size: clamp(20px, 3vw, 28px);
+    letter-spacing: 3px;
+    text-shadow: 0 0 12px rgba(255,42,42,0.5);
+  }
+
+  /* === Tactical sprint speed-line indicator === */
+  .tac-sprint-overlay {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center,
+      transparent 50%, rgba(0,0,0,0.18) 90%);
+    opacity: 0;
+    z-index: 5;
+    transition: opacity 0.18s;
+  }
+  .tac-sprint-overlay.active { opacity: 1; }
+
+  /* ============================== MOBILE CONTROLS ============================== */
+  .mobile-controls {
+    position: fixed; inset: 0;
+    pointer-events: none;
+    z-index: 20;
+    display: none;
+  }
+  .mobile-controls.active { display: block; }
+
+  /* Left joystick zone */
+  .joy-zone {
+    position: absolute;
+    bottom: 20px; left: 20px;
+    width: 140px; height: 140px;
+    pointer-events: auto;
+    touch-action: none;
+  }
+  .joy-base {
+    position: absolute; inset: 0;
+    border: 2px solid rgba(0,255,140,0.4);
+    border-radius: 50%;
+    background: rgba(0,0,0,0.35);
+    backdrop-filter: blur(8px);
+  }
+  .joy-stick {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 60px; height: 60px;
+    margin-left: -30px; margin-top: -30px;
+    border: 2px solid rgba(0,255,140,0.8);
+    border-radius: 50%;
+    background: rgba(0,255,140,0.2);
+    box-shadow: 0 0 12px rgba(0,255,140,0.4);
+    transition: transform 0s;
+  }
+
+  /* Right look zone (invisible — covers right half) */
+  .look-zone {
+    position: absolute;
+    top: 0; right: 0; bottom: 0;
+    width: 50%;
+    pointer-events: auto;
+    touch-action: none;
+  }
+
+  /* Action buttons (right side) */
+  .action-btn {
+    position: absolute;
+    pointer-events: auto;
+    touch-action: none;
+    width: 64px; height: 64px;
+    border: 2px solid rgba(255,255,255,0.3);
+    border-radius: 50%;
+    background: rgba(0,0,0,0.4);
+    backdrop-filter: blur(8px);
+    color: #fff;
+    font-family: 'Black Ops One';
+    font-size: 11px;
+    letter-spacing: 1px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .action-btn:active { transform: scale(0.92); background: rgba(255,107,0,0.4); }
+  .ab-fire { right: 20px; bottom: 100px; width: 90px; height: 90px;
+    border-color: rgba(255,42,42,0.6);
+    background: radial-gradient(circle at center, rgba(255,42,42,0.35), rgba(0,0,0,0.5));
+    color: #ffd0d0;
+    box-shadow: 0 0 16px rgba(255,42,42,0.4);
+    font-size: 14px;
+  }
+  .ab-fire:active { background: radial-gradient(circle at center, rgba(255,42,42,0.7), rgba(120,0,0,0.6)); }
+  .ab-ads { right: 130px; bottom: 130px; border-color: rgba(0,217,255,0.5); }
+  .ab-ads.active { background: rgba(0,217,255,0.3); border-color: #00d9ff; }
+  .ab-jump { right: 30px; bottom: 210px; border-color: rgba(255,206,0,0.5); }
+  .ab-reload { right: 120px; bottom: 30px; border-color: rgba(255,107,0,0.5); }
+  .ab-crouch { right: 220px; bottom: 30px; border-color: rgba(150,150,255,0.5); }
+
+  /* Weapon switch buttons (left side, above joystick) */
+  .weapon-switch {
+    position: absolute;
+    bottom: 180px; left: 20px;
+    display: flex; gap: 8px;
+    pointer-events: auto;
+  }
+  .ws-btn {
+    width: 40px; height: 40px;
+    border: 1px solid rgba(255,255,255,0.25);
+    background: rgba(0,0,0,0.4);
+    backdrop-filter: blur(8px);
+    color: #fff; font-family: 'Black Ops One';
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .ws-btn:active, .ws-btn.active {
+    background: rgba(255,107,0,0.3);
+    border-color: #ff6b00;
+    color: #ffce00;
+  }
+  .ws-pause {
+    position: absolute;
+    top: 14px; right: 14px;
+    width: 40px; height: 40px;
+    border: 1px solid rgba(255,255,255,0.3);
+    background: rgba(0,0,0,0.5);
+    color: #fff;
+    pointer-events: auto;
+    backdrop-filter: blur(8px);
+    cursor: pointer;
+    display: none;
+  }
+
+  /* Orientation prompt for mobile portrait */
+  .orient-prompt {
+    position: fixed; inset: 0;
+    background: radial-gradient(ellipse at center, #15100a, #050505);
+    z-index: 200;
+    display: none;
+    flex-direction: column;
+    align-items: center; justify-content: center;
+    text-align: center;
+    padding: 20px;
+  }
+  .orient-prompt.show { display: flex; }
+  .orient-icon {
+    width: 70px; height: 110px;
+    border: 3px solid #ff6b00;
+    border-radius: 10px;
+    margin-bottom: 24px;
+    position: relative;
+    animation: rotPhone 2s ease-in-out infinite;
+    box-shadow: 0 0 24px rgba(255, 107, 0, 0.5);
+  }
+  .orient-icon::before {
+    content: ''; position: absolute;
+    top: 8px; left: 50%; transform: translateX(-50%);
+    width: 24px; height: 3px;
+    background: #ff6b00; border-radius: 2px;
+  }
+  .orient-icon::after {
+    content: ''; position: absolute;
+    bottom: 6px; left: 50%; transform: translateX(-50%);
+    width: 16px; height: 16px;
+    border: 2px solid #ff6b00; border-radius: 50%;
+  }
+  @keyframes rotPhone {
+    0%, 20% { transform: rotate(0); }
+    60%, 100% { transform: rotate(90deg); }
+  }
+  .orient-text {
+    font-family: 'Black Ops One';
+    color: #ff6b00;
+    letter-spacing: 6px;
+    font-size: 22px;
+    margin-bottom: 8px;
+    text-shadow: 0 0 12px rgba(255,107,0,0.6);
+  }
+  .orient-sub {
+    color: #aaa;
+    font-size: 11px;
+    letter-spacing: 3px;
+    max-width: 80vw;
+  }
+
+  /* Loading overlay */
+  .loading-overlay {
+    position: fixed; inset: 0; z-index: 150;
+    background: rgba(0,0,0,0.85);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    pointer-events: none;
+    opacity: 0; transition: opacity 0.3s;
+  }
+  .loading-overlay.show { opacity: 1; pointer-events: auto; }
+  .loading-text {
+    font-family: 'Black Ops One';
+    color: #00ff8c;
+    letter-spacing: 4px;
+    font-size: 14px;
+    margin-bottom: 16px;
+  }
+  .loading-bar {
+    width: 240px; height: 4px;
+    background: rgba(0,255,140,0.15);
+    overflow: hidden;
+  }
+  .loading-fill {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #00ff8c, #00d9ff);
+    box-shadow: 0 0 10px #00ff8c;
+    transition: width 0.3s;
+  }
+
+  .hidden { display: none !important; }
+
+  /* ============================== RESPONSIVE ============================== */
+  @media (max-width: 900px) {
+    .stats-panel { width: min(180px, 32vw); bottom: 8px; left: 8px; }
+    .stat-bar { height: 6px; }
+    .stat-label { font-size: 9px; margin-bottom: 2px; }
+    .stat-value { font-size: 14px; }
+    .weather-widget { display: none; }
+    .minimap-container { width: 110px; height: 110px; top: 36px; left: 8px; }
+    .minimap-label { font-size: 8px; top: -14px; }
+    .game-stats { padding: 4px 8px; font-size: 9px; top: 8px; right: 56px; }
+    .objective { top: 6px; padding: 3px 8px; font-size: 8px; max-width: 50vw; }
+    .objective-label { font-size: 8px; }
+    .objective-text { font-size: 8px; }
+    .kill-feed { top: 40px; right: 8px; width: 160px; }
+    .kill-entry { font-size: 9px; padding: 3px 6px; }
+    .weapon-panel { right: 8px; bottom: 8px; }
+    .weapon-name { font-size: 10px; letter-spacing: 2px; margin-bottom: 2px; }
+    .ammo-display { font-size: 32px; }
+    .reload-prompt { font-size: 9px; }
+    .mobile-controls.active { display: block; }
+    .ws-pause { display: flex; align-items: center; justify-content: center; }
+
+    /* Smaller, repositioned mobile controls for landscape phones */
+    .joy-zone { width: 110px; height: 110px; bottom: 14px; left: 14px; }
+    .joy-stick { width: 48px; height: 48px; margin-left: -24px; margin-top: -24px; }
+    .weapon-switch { bottom: 140px; left: 14px; gap: 6px; }
+    .ws-btn { width: 34px; height: 34px; font-size: 11px; }
+
+    .action-btn { width: 54px; height: 54px; font-size: 9px; }
+    .ab-fire { right: 14px; bottom: 80px; width: 76px; height: 76px; font-size: 12px; }
+    .ab-ads { right: 100px; bottom: 100px; }
+    .ab-jump { right: 22px; bottom: 170px; }
+    .ab-reload { right: 90px; bottom: 22px; }
+    .ab-crouch { right: 162px; bottom: 22px; }
+  }
+
+  /* Very short landscape (most phones held sideways) */
+  @media (max-height: 500px) and (max-width: 900px) {
+    .minimap-container { width: 90px; height: 90px; top: 30px; }
+    .stats-panel { width: 150px; }
+    .stat-value { font-size: 12px; }
+    .game-stats { font-size: 8px; }
+    .ammo-display { font-size: 26px; }
+    .joy-zone { width: 96px; height: 96px; bottom: 10px; left: 10px; }
+    .joy-stick { width: 42px; height: 42px; margin-left: -21px; margin-top: -21px; }
+    .weapon-switch { bottom: 120px; gap: 5px; }
+    .ws-btn { width: 30px; height: 30px; font-size: 10px; }
+    .action-btn { width: 48px; height: 48px; font-size: 8px; }
+    .ab-fire { right: 10px; bottom: 60px; width: 64px; height: 64px; font-size: 11px; }
+    .ab-ads { right: 84px; bottom: 80px; }
+    .ab-jump { right: 18px; bottom: 138px; }
+    .ab-reload { right: 76px; bottom: 14px; }
+    .ab-crouch { right: 140px; bottom: 14px; }
+  }
+
+  /* Very narrow phones */
+  @media (max-width: 600px) {
+    .kill-feed { width: 130px; }
+    .objective { max-width: 40vw; }
+    .game-stats { right: 50px; }
+  }
