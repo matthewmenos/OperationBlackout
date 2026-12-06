@@ -29,6 +29,8 @@ const INITIAL_SNAPSHOT: GameSnapshot = {
   kills: 0,
   wave: 1,
   hostiles: 4,
+  intelRecovered: 0,
+  objective: 'CLEAR HOSTILES',
   weapon: 'M4 CARBINE',
   ammo: 30,
   reserve: 120,
@@ -102,8 +104,14 @@ export function GameScreen({ onExit, onFinish }: GameScreenProps) {
           </View>
         </View>
         <View style={styles.objective}>
-          <Text style={styles.hudLabel}>WAVE {snapshot.wave} / 5</Text>
-          <Text style={styles.objectiveText}>{snapshot.hostiles} HOSTILES REMAINING</Text>
+          <Text style={styles.hudLabel}>
+            DISTRICT {snapshot.wave} / 5 · INTEL {snapshot.intelRecovered} / 5
+          </Text>
+          <Text style={styles.objectiveText}>
+            {snapshot.objective === 'CLEAR HOSTILES'
+              ? `${snapshot.objective} · ${snapshot.hostiles} REMAINING`
+              : snapshot.objective}
+          </Text>
         </View>
         <View style={styles.topRight}>
           <HudStat label="SCORE" value={snapshot.score.toLocaleString()} />

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Vector3 } from 'three';
 import Peer from 'peerjs';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createEffects, RainSystem } from './game/effects';
 import { AdaptiveRenderQuality, createRenderer, resizeRenderer } from './game/rendering';
 
@@ -25,6 +26,68 @@ type DeviceMap = {
   checkOrient(): void;
   lockLandscape(): Promise<void>;
 };
+
+type CityVehicle = {
+  root: THREE.Group;
+  collider: THREE.Object3D;
+  speed: number;
+};
+
+type CityPedestrian = {
+  root: THREE.Group;
+  leftLeg: THREE.Mesh;
+  rightLeg: THREE.Mesh;
+  leftArm: THREE.Mesh;
+  rightArm: THREE.Mesh;
+  waypoints: THREE.Vector3[];
+  targetIndex: number;
+  walkPhase: number;
+};
+
+type HumanPalette = {
+  top: number;
+  undershirt: number;
+  trousers: number;
+  skin: number;
+  hair: number;
+  shoe: number;
+};
+
+type HumanRig = Pick<CityPedestrian, 'leftLeg' | 'rightLeg' | 'leftArm' | 'rightArm'>;
+
+function mergeMeshesByMaterial(root: THREE.Group, excluded: ReadonlySet<THREE.Mesh> = new Set()): void {
+  const grouped = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const sourceMeshes = root.children.filter(
+    (child): child is THREE.Mesh => child instanceof THREE.Mesh && !excluded.has(child),
+  );
+
+  for (const mesh of sourceMeshes) {
+    if (Array.isArray(mesh.material)) throw new Error('Cannot merge a mesh with multiple materials.');
+    mesh.updateMatrix();
+    let geometry = mesh.geometry.clone();
+    if (geometry.index) {
+      const nonIndexedGeometry = geometry.toNonIndexed();
+      geometry.dispose();
+      geometry = nonIndexedGeometry;
+    }
+    geometry.applyMatrix4(mesh.matrix);
+    const geometries = grouped.get(mesh.material) ?? [];
+    geometries.push(geometry);
+    grouped.set(mesh.material, geometries);
+    root.remove(mesh);
+    mesh.geometry.dispose();
+  }
+
+  for (const [material, geometries] of grouped) {
+    const merged = mergeGeometries(geometries, false);
+    geometries.forEach(geometry => geometry.dispose());
+    if (!merged) throw new Error('Unable to merge character or vehicle geometry.');
+    const mesh = new THREE.Mesh(merged, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    root.add(mesh);
+  }
+}
 
 const Device: DeviceMap = {
   isMobile: /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
@@ -73,6 +136,10 @@ type GameState = {
   renderDirty: boolean;
   clock: THREE.Clock;
   player: Player;
+  avatar: PlayerAvatar | null;
+  vehicles: CityVehicle[];
+  drivingVehicle: CityVehicle | null;
+  pedestrians: CityPedestrian[];
   enemies: Enemy[];
   pickups: Pickup[];
   particles: THREE.Object3D[];
@@ -84,6 +151,7 @@ type GameState = {
   maxWave: number;
   score: number;
   kills: number;
+  intelRecovered: number;
   enemiesPerWave: number[];
   enemiesAlive: number;
   enemiesSpawned: number;
@@ -93,6 +161,15 @@ type GameState = {
   audioMaster: THREE.Audio | null;
   weather: WeatherCondition | null;
   minimap: { canvas: HTMLCanvasElement | null; ctx: CanvasRenderingContext2D | null; scale: number };
+};
+
+type PlayerAvatar = {
+  root: THREE.Group;
+  leftArm: THREE.Mesh;
+  rightArm: THREE.Mesh;
+  leftLeg: THREE.Mesh;
+  rightLeg: THREE.Mesh;
+  walkPhase: number;
 };
 
 // ============================================================
@@ -139,18 +216,21 @@ const WeatherIntel = {
     resolve({ lat: 5.6037, lon: -0.1870, source: 'default' }); // Accra fallback
   },
 
-  async fetchWeather(lat, lon) {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,wind_speed_10m,is_day&timezone=auto`;
+  async fetchWeather(lat: number, lon: number) {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,weather_code,wind_speed_10m,is_day&timezone=auto`;
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 5000);
     try {
       const r = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (!r.ok) throw new Error('weather fetch failed');
-      return await r.json();
-    } catch (e) {
-      clearTimeout(t);
+      if (!r.ok) throw new Error(`weather fetch failed: ${r.status}`);
+      const data = await r.json();
+      if (!data || typeof data !== 'object' || !data.current) return null;
+      return data;
+    } catch (error) {
+      console.warn('Live weather unavailable:', error);
       return null;
+    } finally {
+      clearTimeout(t);
     }
   },
 
@@ -690,7 +770,7 @@ class Player {
     const spread = this.ads ? w.adsSpread : w.spread;
     const pellets = w.pellets || 1;
 
-    const origin = this.position.clone();
+    const origin = Game.camera.position.clone();
     const baseDir = new THREE.Vector3();
     Game.camera.getWorldDirection(baseDir);
 
@@ -875,49 +955,48 @@ class Player {
       this.crouching = true;
     }
 
-    this.velocity.x = vx;
-    this.velocity.z = vz;
-
-    // Jump
-    if ((Input.keys[k.jump] || MobileControls.jumpQueued) && this.onGround) {
-      this.velocity.y = this.jumpVel;
-      this.onGround = false;
-      MobileControls.jumpQueued = false;
-    }
-    this.velocity.y -= this.gravity * dt;
-
-    // ============= COLLISION =============
-    // Solve X and Z separately to allow sliding along walls
-    let newX = this.position.x + this.velocity.x * dt;
-    let newY = this.position.y + this.velocity.y * dt;
-    let newZ = this.position.z + this.velocity.z * dt;
-
-    // World bounds
-    newX = Math.max(Game.worldBox.min + this.radius, Math.min(Game.worldBox.max - this.radius, newX));
-    newZ = Math.max(Game.worldBox.min + this.radius, Math.min(Game.worldBox.max - this.radius, newZ));
-
-    // Resolve obstacle collision per-axis (prevents tunneling)
-    // Try X
-    if (this.collidesObstacle(newX, this.position.y, this.position.z)) {
-      newX = this.position.x;
-      this.velocity.x = 0;
-    }
-    // Try Z
-    if (this.collidesObstacle(newX, this.position.y, newZ)) {
-      newZ = this.position.z;
-      this.velocity.z = 0;
-    }
-
-    // Ground
-    if (newY <= this.height) {
-      newY = this.height;
-      this.velocity.y = 0;
+    if (Game.drivingVehicle) {
+      updateDrivenVehicle(dt, mvFwd, mvRight);
       this.onGround = true;
+      this.crouching = false;
+      this.sprinting = Math.abs(Game.drivingVehicle.speed) > 15;
     } else {
-      this.onGround = false;
-    }
+      this.velocity.x = vx;
+      this.velocity.z = vz;
 
-    this.position.set(newX, newY, newZ);
+      if ((Input.keys[k.jump] || MobileControls.jumpQueued) && this.onGround) {
+        this.velocity.y = this.jumpVel;
+        this.onGround = false;
+        MobileControls.jumpQueued = false;
+      }
+      this.velocity.y -= this.gravity * dt;
+
+      let newX = this.position.x + this.velocity.x * dt;
+      let newY = this.position.y + this.velocity.y * dt;
+      let newZ = this.position.z + this.velocity.z * dt;
+
+      newX = Math.max(Game.worldBox.min + this.radius, Math.min(Game.worldBox.max - this.radius, newX));
+      newZ = Math.max(Game.worldBox.min + this.radius, Math.min(Game.worldBox.max - this.radius, newZ));
+
+      if (this.collidesObstacle(newX, this.position.y, this.position.z)) {
+        newX = this.position.x;
+        this.velocity.x = 0;
+      }
+      if (this.collidesObstacle(newX, this.position.y, newZ)) {
+        newZ = this.position.z;
+        this.velocity.z = 0;
+      }
+
+      if (newY <= this.height) {
+        newY = this.height;
+        this.velocity.y = 0;
+        this.onGround = true;
+      } else {
+        this.onGround = false;
+      }
+
+      this.position.set(newX, newY, newZ);
+    }
 
     // Pickups
     for (let i = Game.pickups.length - 1; i >= 0; i--) {
@@ -952,20 +1031,14 @@ class Player {
     this.crosshairSpread *= Math.pow(0.0001, dt);
     UI.updateCrosshair(this.crosshairSpread);
 
-    // Camera transform
-    Game.camera.position.copy(this.position).add(this.bobOffset);
-    Game.camera.position.y = this.position.y + this.bobOffset.y;
-    Game.camera.rotation.order = 'YXZ';
-    Game.camera.rotation.y = this.yaw;
-    Game.camera.rotation.x = this.pitch;
-    Game.camera.rotation.z = 0;
+    updatePlayerAvatar(dt);
 
     // FOV — sniper has tight scoped zoom
     const w = this.weapon;
     let targetFov;
     const baseFov = (Settings && Settings.current) ? Settings.current.fovHip : 75;
     if (this.ads) {
-      targetFov = w.scoped ? w.scopeFov : (baseFov - 20);
+      targetFov = baseFov - 12;
     } else if (this.tacSprinting) {
       targetFov = baseFov + 12;  // strong FOV boost on tac sprint
     } else {
@@ -979,11 +1052,7 @@ class Player {
     if (tsOverlay) tsOverlay.classList.toggle('active', this.tacSprinting);
 
     // Show/hide scope overlay for sniper
-    const scopeEl = document.getElementById('scopeOverlay');
-    if (scopeEl) {
-      const showScope = w.scoped && this.ads;
-      scopeEl.classList.toggle('show', showScope);
-    }
+    document.getElementById('scopeOverlay')?.classList.remove('show');
 
     // Auto fire
     if ((Input.mouseDown || MobileControls.firing) && this.weapon.auto) {
@@ -1013,6 +1082,10 @@ const Game: GameState = {
   renderDirty: true,
   clock: new THREE.Clock(),
   player: new Player(),
+  avatar: null,
+  vehicles: [],
+  drivingVehicle: null,
+  pedestrians: [],
   enemies: [],
   pickups: [],
   particles: [],
@@ -1024,6 +1097,7 @@ const Game: GameState = {
   maxWave: 5,
   score: 0,
   kills: 0,
+  intelRecovered: 0,
   enemiesPerWave: [4, 6, 8, 10, 12],
   enemiesAlive: 0,
   enemiesSpawned: 0,
@@ -1034,6 +1108,273 @@ const Game: GameState = {
   weather: null,
   minimap: { canvas: null, ctx: null, scale: 0.85 },
 };
+
+const followCameraTarget = new THREE.Vector3();
+const followCameraPosition = new THREE.Vector3();
+const followCameraDirection = new THREE.Vector3();
+const followCameraRay = new THREE.Raycaster();
+let nextCameraCollisionCheck = 0;
+
+function addHumanFigure(root: THREE.Group, palette: HumanPalette, hairStyle = 0): HumanRig {
+  const top = new THREE.MeshStandardMaterial({ color: palette.top, roughness: 0.88 });
+  const undershirt = new THREE.MeshStandardMaterial({ color: palette.undershirt, roughness: 0.9 });
+  const trousers = new THREE.MeshStandardMaterial({ color: palette.trousers, roughness: 0.92 });
+  const skin = new THREE.MeshStandardMaterial({ color: palette.skin, roughness: 0.86 });
+  const hair = new THREE.MeshStandardMaterial({ color: palette.hair, roughness: 0.94 });
+  const shoes = new THREE.MeshStandardMaterial({ color: palette.shoe, roughness: 0.82 });
+  const detail = new THREE.MeshStandardMaterial({ color: 0x252326, roughness: 0.72 });
+  const eye = new THREE.MeshStandardMaterial({ color: 0x24201e, roughness: 0.82 });
+  const add = (geometry: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number): THREE.Mesh => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    root.add(mesh);
+    return mesh;
+  };
+
+  const hips = add(new THREE.BoxGeometry(0.4, 0.22, 0.27), trousers, 0, 0.79, 0);
+  hips.rotation.x = -0.025;
+  const torso = add(new THREE.CapsuleGeometry(0.255, 0.48, 6, 12), top, 0, 1.13, 0);
+  torso.scale.set(1.08, 1, 0.82);
+  add(new THREE.CapsuleGeometry(0.1, 0.12, 4, 8), skin, 0, 1.48, 0);
+
+  const shirt = add(new THREE.BoxGeometry(0.2, 0.3, 0.025), undershirt, 0, 1.17, -0.218);
+  shirt.rotation.x = -0.05;
+  add(new THREE.BoxGeometry(0.035, 0.29, 0.025), detail, 0, 1.14, -0.238);
+  for (const side of [-1, 1]) {
+    const pocket = add(new THREE.BoxGeometry(0.12, 0.09, 0.025), top, side * 0.135, 1.2, -0.225);
+    pocket.rotation.z = side * -0.035;
+  }
+
+  const leftLeg = add(new THREE.CapsuleGeometry(0.105, 0.51, 5, 9), trousers, -0.13, 0.46, 0);
+  const rightLeg = add(new THREE.CapsuleGeometry(0.105, 0.51, 5, 9), trousers, 0.13, 0.46, 0);
+  const leftArm = add(new THREE.CapsuleGeometry(0.078, 0.4, 5, 9), top, -0.32, 1.025, 0);
+  const rightArm = add(new THREE.CapsuleGeometry(0.078, 0.4, 5, 9), top, 0.32, 1.025, 0);
+  for (const side of [-1, 1]) {
+    const hand = add(new THREE.SphereGeometry(0.073, 10, 8), skin, side * 0.34, 0.69, -0.015);
+    hand.scale.set(0.86, 1, 0.82);
+    add(new THREE.BoxGeometry(0.2, 0.1, 0.31), shoes, side * 0.13, 0.075, -0.055);
+    add(new THREE.BoxGeometry(0.205, 0.035, 0.32), detail, side * 0.13, 0.035, -0.05);
+  }
+
+  const head = add(new THREE.SphereGeometry(0.155, 16, 12), skin, 0, 1.68, 0);
+  head.scale.set(0.95, 1.1, 0.92);
+  add(new THREE.SphereGeometry(0.155, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), hair, 0, 1.73, 0.012);
+  if (hairStyle === 1) {
+    const longerHair = add(new THREE.SphereGeometry(0.15, 12, 8), hair, 0, 1.66, 0.065);
+    longerHair.scale.set(1, 1.05, 0.82);
+  } else if (hairStyle === 2) {
+    add(new THREE.CylinderGeometry(0.14, 0.15, 0.07, 12), hair, 0, 1.79, 0.005);
+    add(new THREE.BoxGeometry(0.25, 0.025, 0.16), hair, 0, 1.77, -0.07);
+  }
+  add(new THREE.SphereGeometry(0.034, 8, 6), skin, -0.15, 1.68, 0);
+  add(new THREE.SphereGeometry(0.034, 8, 6), skin, 0.15, 1.68, 0);
+  const nose = add(new THREE.SphereGeometry(0.035, 8, 6), skin, 0, 1.66, -0.15);
+  nose.scale.set(0.75, 0.8, 1.1);
+  add(new THREE.BoxGeometry(0.07, 0.012, 0.012), detail, 0, 1.605, -0.145);
+  for (const side of [-1, 1]) {
+    add(new THREE.SphereGeometry(0.018, 8, 6), eye, side * 0.058, 1.695, -0.132);
+    const brow = add(new THREE.BoxGeometry(0.052, 0.012, 0.014), hair, side * 0.058, 1.72, -0.13);
+    brow.rotation.z = side * -0.08;
+  }
+
+  mergeMeshesByMaterial(root, new Set([leftArm, rightArm, leftLeg, rightLeg]));
+  return { leftArm, rightArm, leftLeg, rightLeg };
+}
+
+function createPlayerAvatar(): void {
+  const root = new THREE.Group();
+  const palette = { top: 0x31525a, undershirt: 0xb19a7d, trousers: 0x303743, skin: 0x9a684e, hair: 0x211c1a, shoe: 0x242426 };
+  const rig = addHumanFigure(root, palette);
+  const jacketDetail = new THREE.MeshStandardMaterial({ color: 0x243b42, roughness: 0.9 });
+  for (const side of [-1, 1]) {
+    const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.2, 0.035), jacketDetail);
+    lapel.position.set(side * 0.075, 1.32, -0.22);
+    lapel.rotation.z = side * 0.26;
+    root.add(lapel);
+  }
+  const strap = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.64, 0.035), jacketDetail);
+  strap.position.set(0.14, 1.1, -0.238);
+  strap.rotation.z = -0.34;
+  root.add(strap);
+  mergeMeshesByMaterial(root, new Set([rig.leftArm, rig.rightArm, rig.leftLeg, rig.rightLeg]));
+  Game.scene.add(root);
+  Game.avatar = { root, ...rig, walkPhase: 0 };
+}
+
+function toggleVehicleControl(): void {
+  if (Game.drivingVehicle) {
+    const vehicle = Game.drivingVehicle;
+    Game.drivingVehicle = null;
+    const exitX = Math.cos(vehicle.root.rotation.y) * 2;
+    const exitZ = -Math.sin(vehicle.root.rotation.y) * 2;
+    Game.player.position.set(vehicle.root.position.x + exitX, Game.player.height, vehicle.root.position.z + exitZ);
+    if (Game.avatar) Game.avatar.root.visible = true;
+    buildObstacleGrid();
+    return;
+  }
+
+  const playerPosition = Game.player.position;
+  const nearbyVehicle = Game.vehicles
+    .map(vehicle => ({ vehicle, distance: vehicle.root.position.distanceTo(playerPosition) }))
+    .filter(entry => entry.distance <= 4.5)
+    .sort((a, b) => a.distance - b.distance)[0]?.vehicle;
+  if (!nearbyVehicle) return;
+
+  Game.drivingVehicle = nearbyVehicle;
+  nearbyVehicle.speed = 0;
+  Game.player.position.set(nearbyVehicle.root.position.x, Game.player.height, nearbyVehicle.root.position.z);
+  Game.player.velocity.set(0, 0, 0);
+  if (Game.avatar) Game.avatar.root.visible = false;
+}
+
+function updateDrivenVehicle(dt: number, throttle: number, steering: number): void {
+  const vehicle = Game.drivingVehicle;
+  if (!vehicle) return;
+
+  vehicle.speed = THREE.MathUtils.clamp(vehicle.speed + throttle * 18 * dt, -7, 24);
+  if (Math.abs(throttle) < 0.05) vehicle.speed *= Math.exp(-1.25 * dt);
+  if (Math.abs(vehicle.speed) < 0.08) vehicle.speed = 0;
+
+  const steeringAuthority = Math.min(1, Math.abs(vehicle.speed) / 4);
+  vehicle.root.rotation.y -= steering * steeringAuthority * 1.25 * dt * Math.sign(vehicle.speed || 1);
+  const nextX = vehicle.root.position.x - Math.sin(vehicle.root.rotation.y) * vehicle.speed * dt;
+  const nextZ = vehicle.root.position.z - Math.cos(vehicle.root.rotation.y) * vehicle.speed * dt;
+  const blocked = nextX < Game.worldBox.min + 2.5
+    || nextX > Game.worldBox.max - 2.5
+    || nextZ < Game.worldBox.min + 2.5
+    || nextZ > Game.worldBox.max - 2.5
+    || Game.obstacles.some(obstacle => {
+      if (obstacle === vehicle.collider) return false;
+      const box = obstacle.userData.bbox;
+      return box
+        && nextX > box.min.x - 1.1
+        && nextX < box.max.x + 1.1
+        && nextZ > box.min.z - 2.1
+        && nextZ < box.max.z + 2.1;
+    });
+
+  if (blocked) {
+    vehicle.speed *= -0.18;
+  } else {
+    vehicle.root.position.set(nextX, 0, nextZ);
+  }
+  vehicle.collider.position.set(vehicle.root.position.x, 0.85, vehicle.root.position.z);
+  vehicle.collider.rotation.y = vehicle.root.rotation.y;
+  vehicle.collider.userData.bbox.setFromObject(vehicle.collider);
+
+  const directionX = -Math.sin(vehicle.root.rotation.y);
+  const directionZ = -Math.cos(vehicle.root.rotation.y);
+  Game.player.position.set(vehicle.root.position.x, Game.player.height, vehicle.root.position.z);
+  Game.player.velocity.set(directionX * vehicle.speed, 0, directionZ * vehicle.speed);
+  Game.player.yaw = vehicle.root.rotation.y;
+}
+
+function populateCityPedestrians(): void {
+  const route = [
+    new THREE.Vector3(-12, 0, -12),
+    new THREE.Vector3(12, 0, -12),
+    new THREE.Vector3(12, 0, 12),
+    new THREE.Vector3(-12, 0, 12),
+  ];
+
+  for (let index = 0; index < 8; index++) {
+    const root = new THREE.Group();
+    const palette: HumanPalette = {
+      top: [0x426c78, 0xb06e43, 0x7d8460, 0x665c82, 0x8e4944, 0x6f7776, 0x335b47, 0xb18a43][index],
+      undershirt: [0xd2c5ad, 0x34383a, 0xddd0bd, 0x353239][index % 4],
+      trousers: [0x303743, 0x473e35, 0x38413f, 0x4a4645][index % 4],
+      skin: [0x9c6d50, 0xc38d68, 0x70472f, 0xd0a17e][index % 4],
+      hair: [0x201c1a, 0x35271f, 0x181a1d, 0x654b34][index % 4],
+      shoe: [0x242426, 0x302a25, 0x4a4038, 0x222326][index % 4],
+    };
+    const rig = addHumanFigure(root, palette, index % 3);
+    const segment = Math.floor(index / 2);
+    const progress = (index % 2) * 0.5;
+    const start = route[segment];
+    const end = route[(segment + 1) % route.length];
+    root.position.lerpVectors(start, end, progress);
+    Game.scene.add(root);
+    Game.pedestrians.push({
+      root,
+      ...rig,
+      waypoints: route,
+      targetIndex: (segment + 1) % route.length,
+      walkPhase: index * 1.7,
+    });
+  }
+}
+
+function updateCityPedestrians(dt: number): void {
+  for (const pedestrian of Game.pedestrians) {
+    const target = pedestrian.waypoints[pedestrian.targetIndex];
+    const dx = target.x - pedestrian.root.position.x;
+    const dz = target.z - pedestrian.root.position.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance < 0.45) {
+      pedestrian.targetIndex = (pedestrian.targetIndex + 1) % pedestrian.waypoints.length;
+      continue;
+    }
+
+    const speed = 1.15;
+    const step = Math.min(distance, speed * dt);
+    pedestrian.root.position.x += dx / distance * step;
+    pedestrian.root.position.z += dz / distance * step;
+    pedestrian.root.rotation.y = Math.atan2(-dx, -dz);
+    pedestrian.walkPhase += dt * 5.5;
+    const stride = Math.sin(pedestrian.walkPhase) * 0.38;
+    pedestrian.leftLeg.rotation.x = stride;
+    pedestrian.rightLeg.rotation.x = -stride;
+    pedestrian.leftArm.rotation.x = -stride * 0.6;
+    pedestrian.rightArm.rotation.x = stride * 0.6;
+  }
+}
+
+function updatePlayerAvatar(dt: number): void {
+  const avatar = Game.avatar;
+  if (!avatar) return;
+
+  const player = Game.player;
+  avatar.root.visible = !Game.drivingVehicle;
+  avatar.root.position.set(player.position.x, player.position.y - player.height, player.position.z);
+  avatar.root.rotation.y = player.yaw;
+  avatar.root.scale.y = player.crouching ? 0.78 : 1;
+
+  const speed = Math.hypot(player.velocity.x, player.velocity.z);
+  if (speed > 0.2) {
+    avatar.walkPhase += dt * (player.sprinting ? 13 : 8);
+  }
+  const stride = Math.sin(avatar.walkPhase) * Math.min(1, speed / 3.5) * 0.65;
+  avatar.leftLeg.rotation.x = stride;
+  avatar.rightLeg.rotation.x = -stride;
+  avatar.leftArm.rotation.x = -stride * 0.55 - 0.28;
+  avatar.rightArm.rotation.x = stride * 0.55 - 0.35;
+
+  const camera = Game.camera;
+  if (!camera) return;
+  const target = followCameraTarget.set(player.position.x, player.position.y - 0.35, player.position.z);
+  const distance = Game.drivingVehicle ? 7.2 : player.ads ? 3.8 : 5.4;
+  const desired = followCameraPosition.set(
+    target.x + Math.sin(player.yaw) * distance,
+    target.y + 1.65 + Math.sin(player.pitch) * distance * 0.7,
+    target.z + Math.cos(player.yaw) * distance,
+  );
+  const now = performance.now();
+  if (now >= nextCameraCollisionCheck) {
+    nextCameraCollisionCheck = now + 100;
+    followCameraDirection.subVectors(desired, target);
+    const cameraDistance = followCameraDirection.length();
+    followCameraDirection.normalize();
+    followCameraRay.set(target, followCameraDirection);
+    followCameraRay.far = cameraDistance;
+    const nearbyObstacles = getNearbyObstacles(player.position.x, player.position.z, distance + 2)
+      .filter(obstacle => obstacle !== Game.drivingVehicle?.collider);
+    const obstruction = followCameraRay.intersectObjects(nearbyObstacles, false)[0];
+    if (obstruction) desired.copy(target).addScaledVector(followCameraDirection, Math.max(1.1, obstruction.distance - 0.3));
+  }
+  camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
+  camera.lookAt(target);
+}
 
 // ============================================================
 // WEAPON VIEW MODEL
@@ -1365,15 +1706,17 @@ class Enemy {
 
     // Mid torso (fatigues)
     const fatigueMat = new THREE.MeshStandardMaterial({ color: fatigueColor, roughness: 0.9 });
-    const midTorso = new THREE.Mesh(new THREE.BoxGeometry(0.52 * s, 0.35 * s, 0.3 * s), fatigueMat);
-    midTorso.position.y = 1.18 * s;
+    const midTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.25 * s, 0.36 * s, 5, 10), fatigueMat);
+    midTorso.scale.z = 0.78;
+    midTorso.position.y = 1.28 * s;
     midTorso.castShadow = true;
     this.group.add(midTorso);
 
     // Upper torso (tactical vest with chest plate)
     const vestMat = new THREE.MeshStandardMaterial({ color: vestColor, roughness: 0.7, metalness: 0.05 });
-    const upTorso = new THREE.Mesh(new THREE.BoxGeometry(0.6 * s, 0.45 * s, 0.36 * s), vestMat);
-    upTorso.position.y = 1.55 * s;
+    const upTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.29 * s, 0.34 * s, 5, 10), vestMat);
+    upTorso.scale.z = 0.82;
+    upTorso.position.y = 1.57 * s;
     upTorso.castShadow = true;
     this.group.add(upTorso);
 
@@ -1389,7 +1732,8 @@ class Enemy {
     }
     // Shoulder armor pads
     const padMat = new THREE.MeshStandardMaterial({ color: 0x1a1a14, roughness: 0.7, metalness: 0.1 });
-    const padL = new THREE.Mesh(new THREE.BoxGeometry(0.22 * s, 0.18 * s, 0.32 * s), padMat);
+    const padL = new THREE.Mesh(new THREE.SphereGeometry(0.15 * s, 10, 8), padMat);
+    padL.scale.set(1.3, 0.65, 1.05);
     padL.position.set(-0.36 * s, 1.7 * s, 0);
     padL.castShadow = true;
     this.group.add(padL);
@@ -1406,16 +1750,18 @@ class Enemy {
 
     // Head (more proportional, slightly tapered)
     const headMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.6 });
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.25 * s, 0.32 * s, 0.28 * s), headMat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.145 * s, 14, 10), headMat);
+    head.scale.set(0.9, 1.12, 0.96);
     head.position.y = 2.04 * s;
     head.castShadow = true;
     this.group.add(head);
     this.head = head;
 
     // Jaw / chin
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.2 * s, 0.07 * s, 0.22 * s), headMat);
+    const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.105 * s, 10, 8), headMat);
+    jaw.scale.set(0.92, 0.55, 0.9);
     jaw.position.y = 1.92 * s;
-    jaw.position.z = 0.02 * s;
+    jaw.position.z = 0.06 * s;
     this.group.add(jaw);
 
     // Helmet (covers top of head)
@@ -1425,33 +1771,19 @@ class Enemy {
     helmet.castShadow = true;
     this.group.add(helmet);
     // Helmet rim
-    const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.17 * s, 0.018 * s, 6, 16),
-      new THREE.MeshStandardMaterial({ color: 0x111, metalness: 0.6, roughness: 0.4 })
-    );
-    rim.rotation.x = Math.PI / 2;
-    rim.position.y = 2.05 * s;
-    this.group.add(rim);
-    // Night-vision mount on helmet
-    const nvMount = new THREE.Mesh(
-      new THREE.BoxGeometry(0.06 * s, 0.05 * s, 0.06 * s),
-      new THREE.MeshStandardMaterial({ color: 0x111, metalness: 0.7 })
-    );
-    nvMount.position.set(0, 2.18 * s, 0.16 * s);
-    this.group.add(nvMount);
-
     // Tactical balaclava covering mouth/lower face
     const maskMat = new THREE.MeshStandardMaterial({ color: 0x101010, roughness: 0.85 });
-    const mask = new THREE.Mesh(new THREE.BoxGeometry(0.21 * s, 0.18 * s, 0.04 * s), maskMat);
+    const mask = new THREE.Mesh(new THREE.SphereGeometry(0.11 * s, 10, 8), maskMat);
+    mask.scale.set(1.05, 0.52, 0.56);
     mask.position.set(0, 1.95 * s, 0.14 * s);
     this.group.add(mask);
 
-    // Goggles / visor (red glow eyes — tactical look)
+    // Low-profile eye protection; the hit flash still highlights damage.
     const visorMat = new THREE.MeshStandardMaterial({
-      color: 0x4a0a0a, emissive: 0xff2222, emissiveIntensity: 1.2,
-      roughness: 0.2, metalness: 0.4
+      color: 0x263033, emissive: 0x101719, emissiveIntensity: 0.15,
+      roughness: 0.28, metalness: 0.32
     });
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22 * s, 0.06 * s, 0.04 * s), visorMat);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22 * s, 0.055 * s, 0.035 * s), visorMat);
     visor.position.set(0, 2.05 * s, 0.15 * s);
     this.group.add(visor);
     this.visor = visor;
@@ -1461,32 +1793,34 @@ class Enemy {
     const gloveMat = new THREE.MeshStandardMaterial({ color: gloveColor, roughness: 0.95 });
 
     // Upper arms (slimmer than v1)
-    this.armL = new THREE.Mesh(new THREE.BoxGeometry(0.14 * s, 0.4 * s, 0.16 * s), sleeveMat);
+    this.armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.075 * s, 0.38 * s, 5, 8), sleeveMat);
     this.armL.position.set(-0.36 * s, 1.55 * s, 0);
     this.armL.castShadow = true;
     this.group.add(this.armL);
-    this.armR = new THREE.Mesh(new THREE.BoxGeometry(0.14 * s, 0.4 * s, 0.16 * s), sleeveMat);
+    this.armR = new THREE.Mesh(new THREE.CapsuleGeometry(0.075 * s, 0.38 * s, 5, 8), sleeveMat);
     this.armR.position.set(0.36 * s, 1.55 * s, 0);
     this.armR.castShadow = true;
     this.group.add(this.armR);
 
     // Forearms
-    const fArmL = new THREE.Mesh(new THREE.BoxGeometry(0.13 * s, 0.36 * s, 0.15 * s), sleeveMat);
+    const fArmL = new THREE.Mesh(new THREE.CapsuleGeometry(0.067 * s, 0.32 * s, 5, 8), sleeveMat);
     fArmL.position.set(-0.36 * s, 1.18 * s, 0.05 * s);
     fArmL.castShadow = true;
     this.group.add(fArmL);
     this.fArmL = fArmL;
-    const fArmR = new THREE.Mesh(new THREE.BoxGeometry(0.13 * s, 0.36 * s, 0.15 * s), sleeveMat);
+    const fArmR = new THREE.Mesh(new THREE.CapsuleGeometry(0.067 * s, 0.32 * s, 5, 8), sleeveMat);
     fArmR.position.set(0.36 * s, 1.18 * s, 0.05 * s);
     fArmR.castShadow = true;
     this.group.add(fArmR);
     this.fArmR = fArmR;
 
     // Gloved hands
-    const handL = new THREE.Mesh(new THREE.BoxGeometry(0.12 * s, 0.13 * s, 0.14 * s), gloveMat);
+    const handL = new THREE.Mesh(new THREE.SphereGeometry(0.075 * s, 8, 6), gloveMat);
+    handL.scale.set(0.9, 1.1, 0.8);
     handL.position.set(-0.36 * s, 0.97 * s, 0.06 * s);
     this.group.add(handL);
-    const handR = new THREE.Mesh(new THREE.BoxGeometry(0.12 * s, 0.13 * s, 0.14 * s), gloveMat);
+    const handR = new THREE.Mesh(new THREE.SphereGeometry(0.075 * s, 8, 6), gloveMat);
+    handR.scale.set(0.9, 1.1, 0.8);
     handR.position.set(0.36 * s, 0.97 * s, 0.06 * s);
     this.group.add(handR);
 
@@ -1495,18 +1829,19 @@ class Enemy {
     const bootMat = new THREE.MeshStandardMaterial({ color: bootColor, roughness: 0.6, metalness: 0.1 });
 
     // Upper leg
-    this.legL = new THREE.Mesh(new THREE.BoxGeometry(0.18 * s, 0.45 * s, 0.2 * s), pantsMat);
+    this.legL = new THREE.Mesh(new THREE.CapsuleGeometry(0.095 * s, 0.38 * s, 5, 8), pantsMat);
     this.legL.position.set(-0.13 * s, 0.65 * s, 0);
     this.legL.castShadow = true;
     this.group.add(this.legL);
-    this.legR = new THREE.Mesh(new THREE.BoxGeometry(0.18 * s, 0.45 * s, 0.2 * s), pantsMat);
+    this.legR = new THREE.Mesh(new THREE.CapsuleGeometry(0.095 * s, 0.38 * s, 5, 8), pantsMat);
     this.legR.position.set(0.13 * s, 0.65 * s, 0);
     this.legR.castShadow = true;
     this.group.add(this.legR);
 
     // Knee pads
     const kneeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a14, roughness: 0.6, metalness: 0.2 });
-    const kneeL = new THREE.Mesh(new THREE.BoxGeometry(0.16 * s, 0.1 * s, 0.18 * s), kneeMat);
+    const kneeL = new THREE.Mesh(new THREE.SphereGeometry(0.09 * s, 8, 6), kneeMat);
+    kneeL.scale.set(1.05, 0.55, 1.1);
     kneeL.position.set(-0.13 * s, 0.42 * s, 0.02 * s);
     this.group.add(kneeL);
     const kneeR = kneeL.clone();
@@ -1514,12 +1849,12 @@ class Enemy {
     this.group.add(kneeR);
 
     // Lower leg / shin
-    const shinL = new THREE.Mesh(new THREE.BoxGeometry(0.16 * s, 0.35 * s, 0.18 * s), pantsMat);
+    const shinL = new THREE.Mesh(new THREE.CapsuleGeometry(0.08 * s, 0.31 * s, 5, 8), pantsMat);
     shinL.position.set(-0.13 * s, 0.22 * s, 0);
     shinL.castShadow = true;
     this.group.add(shinL);
     this.shinL = shinL;
-    const shinR = new THREE.Mesh(new THREE.BoxGeometry(0.16 * s, 0.35 * s, 0.18 * s), pantsMat);
+    const shinR = new THREE.Mesh(new THREE.CapsuleGeometry(0.08 * s, 0.31 * s, 5, 8), pantsMat);
     shinR.position.set(0.13 * s, 0.22 * s, 0);
     shinR.castShadow = true;
     this.group.add(shinR);
@@ -1858,13 +2193,16 @@ class Pickup {
     } else if (type === 'armor') {
       color = 0x44aaff;
       geom = new THREE.BoxGeometry(0.4, 0.5, 0.3);
+    } else if (type === 'intel') {
+      color = 0x55ffe5;
+      geom = new THREE.OctahedronGeometry(0.38, 0);
     } else {
       color = 0xffcc44;
       geom = new THREE.BoxGeometry(0.5, 0.25, 0.3);
     }
     this.color = color;
     this.mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({
-      color, emissive: color, emissiveIntensity: 0.5, roughness: 0.4
+      color, emissive: color, emissiveIntensity: type === 'intel' ? 1.8 : 0.5, roughness: 0.4
     }));
     this.mesh.position.copy(this.position);
     this.mesh.castShadow = true;
@@ -1872,7 +2210,12 @@ class Pickup {
 
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.5, 0.7, 16),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.4, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: type === 'intel' ? 0.8 : 0.4,
+        side: THREE.DoubleSide,
+      })
     );
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.05;
@@ -1885,7 +2228,12 @@ class Pickup {
   }
   collect(player) {
     Audio.play('pickup');
-    if (this.type === 'health') player.heal(35);
+    if (this.type === 'intel') {
+      Game.intelRecovered++;
+      Game.score += 500;
+      UI.scorePopup('+500 FIELD INTEL');
+      checkWaveEnd();
+    } else if (this.type === 'health') player.heal(35);
     else if (this.type === 'armor') player.addArmor(40);
     else {
       const w = player.currentWeapon;
@@ -2151,6 +2499,8 @@ function buildLevel() {
     );
   }
 
+  buildCar(3, 0, 0, 0x2876bd);
+  populateCityPedestrians();
   buildObstacleGrid();
   Game.renderer.shadowMap.needsUpdate = true;
   updateActiveStreetLights(true);
@@ -2480,9 +2830,11 @@ function buildCityProps(buildings, wx) {
     { x: 30, z: -68, ry: Math.PI/2 },
     { x: -30, z: 68, ry: -Math.PI/2 },
   ];
+  const carStyles = ['sedan', 'coupe', 'crossover'] as const;
   for (const spot of carSpots) {
     if (occupied(spot.x, spot.z, 2)) continue;
-    buildCar(spot.x, spot.z, spot.ry, carColors[Math.floor(Math.random() * carColors.length)]);
+    const style = carStyles[Math.floor(Math.random() * carStyles.length)];
+    buildCar(spot.x, spot.z, spot.ry, carColors[Math.floor(Math.random() * carColors.length)], style);
   }
 
   // ===== Dumpsters =====
@@ -2530,76 +2882,147 @@ function buildCityProps(buildings, wx) {
   for (const cp of conePositions) buildCone(cp.x, cp.z);
 }
 
-function buildCar(x, z, ry, color) {
+function buildCar(x: number, z: number, ry: number, color: number, style: 'sedan' | 'coupe' | 'crossover' = 'sedan'): void {
   const g = new THREE.Group();
-  // Body
-  const body = new THREE.Mesh(
-    new THREE.BoxGeometry(2, 0.7, 4.2),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.7 })
-  );
-  body.position.y = 0.7;
-  body.castShadow = true; body.receiveShadow = true;
-  g.add(body);
-  // Cabin
-  const cabin = new THREE.Mesh(
-    new THREE.BoxGeometry(1.85, 0.65, 2.2),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.7 })
-  );
-  cabin.position.set(0, 1.35, -0.1);
-  cabin.castShadow = true;
-  g.add(cabin);
-  // Windows (dark glass)
-  const winMat = new THREE.MeshStandardMaterial({
-    color: 0x0a0e14, roughness: 0.15, metalness: 0.3,
-    emissive: 0x000a18, emissiveIntensity: 0.2
+  const isCoupe = style === 'coupe';
+  const isCrossover = style === 'crossover';
+  const paint = new THREE.MeshPhysicalMaterial({
+    color,
+    roughness: 0.32,
+    metalness: 0.2,
+    clearcoat: 0.58,
+    clearcoatRoughness: 0.2,
   });
-  // Windshield
-  const ws = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.55), winMat);
-  ws.position.set(0, 1.35, 1.02);
-  ws.rotation.y = Math.PI;
-  ws.rotation.x = -0.1;
-  g.add(ws);
-  const wsB = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.55), winMat);
-  wsB.position.set(0, 1.35, -1.22);
-  wsB.rotation.x = 0.1;
-  g.add(wsB);
-  // Side windows
-  const sw1 = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 0.55), winMat);
-  sw1.position.set(0.94, 1.35, -0.1); sw1.rotation.y = -Math.PI/2;
-  g.add(sw1);
-  const sw2 = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 0.55), winMat);
-  sw2.position.set(-0.94, 1.35, -0.1); sw2.rotation.y = Math.PI/2;
-  g.add(sw2);
-
-  // Wheels
-  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x080808, roughness: 0.85 });
-  const wheels = [[0.9, 0.4, 1.4], [-0.9, 0.4, 1.4], [0.9, 0.4, -1.4], [-0.9, 0.4, -1.4]];
-  for (const [wx, wy, wz] of wheels) {
-    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.3, 14), wheelMat);
-    w.rotation.z = Math.PI / 2;
-    w.position.set(wx, wy, wz);
-    w.castShadow = true;
-    g.add(w);
-  }
-  // Headlights
-  const hlMat = new THREE.MeshStandardMaterial({
-    color: 0xffeecc,
-    emissive: Game.streetLightsOn ? 0xffeebb : 0x222222,
-    emissiveIntensity: Game.streetLightsOn ? 0.8 : 0.1,
+  const glass = new THREE.MeshPhysicalMaterial({
+    color: 0x24363c,
+    roughness: 0.16,
+    metalness: 0.24,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.12,
   });
-  for (const sx of [-0.6, 0.6]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.18, 0.08), hlMat);
-    hl.position.set(sx, 0.85, 2.05);
-    g.add(hl);
-  }
-  // Tail lights
-  const tlMat = new THREE.MeshStandardMaterial({ color: 0xff2222, emissive: 0xff2222, emissiveIntensity: 0.4 });
-  for (const sx of [-0.7, 0.7]) {
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.15, 0.06), tlMat);
-    tl.position.set(sx, 0.9, -2.05);
-    g.add(tl);
+  const tire = new THREE.MeshStandardMaterial({ color: 0x161719, roughness: 0.84 });
+  const alloy = new THREE.MeshStandardMaterial({ color: 0x9ca1a1, metalness: 0.78, roughness: 0.28 });
+  const trim = new THREE.MeshStandardMaterial({ color: 0x242729, metalness: 0.42, roughness: 0.42 });
+  const lamp = new THREE.MeshStandardMaterial({
+    color: 0xf2e5c4,
+    emissive: Game.streetLightsOn ? 0xffe2a8 : 0x000000,
+    emissiveIntensity: Game.streetLightsOn ? 0.62 : 0,
+    roughness: 0.2,
+  });
+  const tailLamp = new THREE.MeshStandardMaterial({
+    color: 0x8c211c,
+    emissive: 0x7d1711,
+    emissiveIntensity: 0.24,
+    roughness: 0.3,
+  });
+  const add = (geometry: THREE.BufferGeometry, material: THREE.Material, px: number, py: number, pz: number): THREE.Mesh => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(px, py, pz);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    g.add(mesh);
+    return mesh;
+  };
+  const profileMesh = (points: [number, number][], width: number, material: THREE.Material): THREE.Mesh => {
+    const profile = new THREE.Shape();
+    profile.moveTo(points[0][0], points[0][1]);
+    for (let index = 1; index < points.length; index++) {
+      profile.lineTo(points[index][0], points[index][1]);
+    }
+    profile.closePath();
+    const geometry = new THREE.ExtrudeGeometry(profile, {
+      depth: width,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      steps: 1,
+      bevelSize: 0.035,
+      bevelThickness: 0.025,
+    });
+    geometry.translate(0, 0, -width / 2);
+    geometry.rotateY(Math.PI / 2);
+    return add(geometry, material, 0, 0, 0);
+  };
+
+  const bodyProfile: [number, number][] = isCrossover
+    ? [[2.16, 0.38], [2.22, 0.58], [2.08, 0.92], [1.7, 0.97], [1.18, 0.97], [0.82, 0.86], [-0.82, 0.86], [-1.22, 0.97], [-1.78, 0.97], [-2.12, 0.82], [-2.2, 0.58], [-2.12, 0.38]]
+    : [[2.16, 0.38], [2.22, 0.56], [2.08, 0.84], [1.7, 0.9], [1.18, 0.9], [0.82, 0.78], [-0.82, 0.78], [-1.22, 0.9], [-1.78, 0.9], [-2.12, 0.78], [-2.2, 0.56], [-2.12, 0.38]];
+  profileMesh(bodyProfile, 1.92, paint);
+
+  const cabinProfile: [number, number][] = isCoupe
+    ? [[1.27, 0.88], [1.08, 1.17], [0.5, 1.39], [-0.46, 1.39], [-1.04, 1.07], [-1.4, 0.88]]
+    : isCrossover
+      ? [[1.38, 0.88], [1.29, 1.26], [0.78, 1.56], [-0.72, 1.56], [-1.18, 1.14], [-1.46, 0.88]]
+      : [[1.34, 0.88], [1.2, 1.25], [0.72, 1.5], [-0.68, 1.5], [-1.13, 1.12], [-1.42, 0.88]];
+  const roofProfile: [number, number][] = isCoupe
+    ? [[0.78, 1.34], [0.48, 1.44], [-0.46, 1.44], [-0.78, 1.34]]
+    : isCrossover
+      ? [[1.06, 1.49], [0.76, 1.61], [-0.7, 1.61], [-1.0, 1.49]]
+      : [[0.96, 1.43], [0.68, 1.55], [-0.65, 1.55], [-0.92, 1.43]];
+  profileMesh(cabinProfile, isCrossover ? 1.6 : 1.53, glass);
+  profileMesh(roofProfile, isCrossover ? 1.68 : 1.62, paint);
+
+  const rearSideWindow: [number, number][] = isCoupe
+    ? [[0.99, 1.01], [0.82, 1.27], [0.12, 1.27], [0.12, 1.01]]
+    : isCrossover
+      ? [[1.15, 1.03], [1.05, 1.4], [0.12, 1.4], [0.12, 1.03]]
+      : [[1.03, 1.03], [0.91, 1.34], [0.12, 1.34], [0.12, 1.03]];
+  const frontSideWindow: [number, number][] = isCoupe
+    ? [[-0.08, 1.01], [-0.08, 1.27], [-0.55, 1.27], [-1.05, 1.01]]
+    : isCrossover
+      ? [[-0.08, 1.03], [-0.08, 1.4], [-0.78, 1.4], [-1.15, 1.03]]
+      : [[-0.08, 1.03], [-0.08, 1.34], [-0.71, 1.34], [-1.1, 1.03]];
+
+  const sideWindowShape = (points: [number, number][], side: number): void => {
+    const shape = new THREE.Shape();
+    shape.moveTo(points[0][0], points[0][1]);
+    for (let index = 1; index < points.length; index++) shape.lineTo(points[index][0], points[index][1]);
+    shape.closePath();
+    const window = new THREE.Mesh(new THREE.ShapeGeometry(shape), glass);
+    window.rotation.y = side * Math.PI / 2;
+    window.position.x = side * (isCrossover ? 0.82 : 0.78);
+    window.castShadow = false;
+    g.add(window);
+  };
+  for (const side of [-1, 1]) {
+    sideWindowShape(rearSideWindow, side);
+    sideWindowShape(frontSideWindow, side);
+    for (const pillarZ of [0.83, -0.04, -0.82]) {
+      const pillar = add(new THREE.BoxGeometry(0.055, isCoupe ? 0.4 : 0.48, 0.065), paint, side * (isCrossover ? 0.83 : 0.79), isCoupe ? 1.13 : 1.18, pillarZ);
+      if (pillarZ > 0.5) pillar.rotation.x = -0.42;
+      if (pillarZ < -0.5) pillar.rotation.x = 0.38;
+    }
+    add(new THREE.BoxGeometry(0.09, 0.065, 0.18), trim, side * 0.96, 1.17, 0.72);
+    add(new THREE.BoxGeometry(0.13, 0.035, 0.045), alloy, side * 0.97, 0.94, -0.06);
   }
 
+  const windshield = add(new THREE.PlaneGeometry(1.48, isCoupe ? 0.4 : 0.48), glass, 0, isCoupe ? 1.12 : 1.19, 1.02);
+  windshield.rotation.x = -0.43;
+  const rearWindow = add(new THREE.PlaneGeometry(1.42, isCoupe ? 0.38 : 0.42), glass, 0, isCoupe ? 1.12 : 1.19, -1.06);
+  rearWindow.rotation.set(0.48, Math.PI, 0);
+
+  add(new THREE.BoxGeometry(1.72, 0.13, 0.76), paint, 0, 0.84, 1.13);
+  add(new THREE.BoxGeometry(1.74, 0.13, 0.58), paint, 0, 0.84, -1.38);
+  add(new THREE.BoxGeometry(1.66, 0.13, 0.09), trim, 0, 0.48, 2.17);
+  add(new THREE.BoxGeometry(1.66, 0.13, 0.09), trim, 0, 0.48, -2.17);
+  add(new THREE.BoxGeometry(0.6, 0.2, 0.035), trim, 0, 0.68, 2.17);
+  for (const side of [-1, 1]) {
+    add(new THREE.BoxGeometry(0.38, 0.16, 0.06), lamp, side * 0.63, 0.73, 2.15);
+    add(new THREE.BoxGeometry(0.36, 0.16, 0.06), tailLamp, side * 0.63, 0.73, -2.15);
+  }
+
+  for (const wx of [-0.91, 0.91]) {
+    for (const wz of [-1.38, 1.38]) {
+      const wheelRadius = isCrossover ? 0.37 : isCoupe ? 0.32 : 0.34;
+      const wheel = add(new THREE.CylinderGeometry(wheelRadius, wheelRadius, 0.25, 18), tire, wx, 0.39, wz);
+      wheel.rotation.z = Math.PI / 2;
+      const hub = add(new THREE.CylinderGeometry(wheelRadius * 0.56, wheelRadius * 0.56, 0.27, 12), alloy, wx, 0.39, wz);
+      hub.rotation.z = Math.PI / 2;
+      const center = add(new THREE.CylinderGeometry(0.065, 0.065, 0.28, 10), trim, wx, 0.39, wz);
+      center.rotation.z = Math.PI / 2;
+    }
+  }
+
+  mergeMeshesByMaterial(g);
   g.position.set(x, 0, z);
   g.rotation.y = ry;
   Game.scene.add(g);
@@ -2615,6 +3038,7 @@ function buildCar(x, z, ry, color) {
   Game.scene.add(carBox);
   carBox.userData.bbox = new THREE.Box3().setFromObject(carBox);
   Game.obstacles.push(carBox);
+  Game.vehicles.push({ root: g, collider: carBox, speed: 0 });
 }
 
 function buildDumpster(x, z, ry) {
@@ -3114,7 +3538,13 @@ const Minimap = {
       const dx = (p.position.x - Game.player.position.x) * scale;
       const dz = -(p.position.z - Game.player.position.z) * scale;
       if (Math.abs(dx) > half || Math.abs(dz) > half) continue;
-      ctx.fillStyle = p.type === 'health' ? '#ff4444' : (p.type === 'armor' ? '#44aaff' : '#ffcc44');
+      ctx.fillStyle = p.type === 'intel'
+        ? '#55ffe5'
+        : p.type === 'health'
+          ? '#ff4444'
+          : p.type === 'armor'
+            ? '#44aaff'
+            : '#ffcc44';
       ctx.beginPath();
       ctx.arc(dx, dz, 2.5, 0, Math.PI * 2);
       ctx.fill();
@@ -5103,6 +5533,7 @@ const Input = {
   keys: {},
   mouseDown: false,
   rightMouseDown: false,
+  pointerLockActive: false,
   init() {
     document.addEventListener('keydown', e => {
       if (e.code === 'F11') return;
@@ -5118,6 +5549,7 @@ const Input = {
       this.keys[e.code] = true;
       if (Game.state !== 'playing') return;
 
+      if (e.code === 'KeyE' && !e.repeat) toggleVehicleControl();
       const k = Settings.current.keys;
       if (e.code === k.reload) Game.player.startReload();
       if (e.code === k.weapon1) Game.player.switchWeapon('rifle');
@@ -5188,6 +5620,15 @@ const Input = {
     });
 
     document.addEventListener('pointerlockchange', () => {
+      const hasPointerLock = document.pointerLockElement === Game.renderer.domElement;
+      if (hasPointerLock) {
+        this.pointerLockActive = true;
+        return;
+      }
+
+      const lostPointerLock = this.pointerLockActive;
+      this.pointerLockActive = false;
+      if (!lostPointerLock) return;
       if (Device.isMobile) return;
       // In multiplayer, don't auto-pause on pointer lock loss — would desync
       if (Net.enabled) return;
@@ -5200,7 +5641,7 @@ const Input = {
     document.addEventListener('click', e => {
       if (Device.isMobile) return;
       if (Game.state === 'playing' && document.pointerLockElement !== Game.renderer.domElement) {
-        Game.renderer.domElement.requestPointerLock?.();
+        requestGamePointerLock();
       }
     });
   }
@@ -5411,6 +5852,29 @@ const UI = {
     document.getElementById('enemyCount').textContent = Game.enemiesAlive;
     document.getElementById('scoreNum').textContent = Game.score.toLocaleString();
     document.getElementById('killNum').textContent = Game.kills;
+    document.getElementById('intelNum').textContent = `${Game.intelRecovered}/${Game.maxWave}`;
+    const vehiclePrompt = document.getElementById('vehiclePrompt');
+    if (vehiclePrompt) {
+      if (Game.drivingVehicle) {
+        vehiclePrompt.textContent = 'E · EXIT VEHICLE  |  W/S DRIVE  |  A/D STEER';
+        vehiclePrompt.classList.add('visible');
+      } else {
+        const nearbyVehicle = Game.vehicles.some(vehicle =>
+          vehicle.root.position.distanceTo(Game.player.position) <= 4.5);
+        vehiclePrompt.textContent = nearbyVehicle ? 'E · ENTER VEHICLE' : '';
+        vehiclePrompt.classList.toggle('visible', nearbyVehicle);
+      }
+    }
+    if (!Net.enabled && Game.state === 'playing' && Game.waveActive) {
+      const objective = document.getElementById('objectiveText');
+      const intelCache = Game.pickups.find(pickup => pickup.type === 'intel');
+      if (intelCache) {
+        const distance = Math.round(Game.player.position.distanceTo(intelCache.position));
+        objective.textContent = `RECOVER FIELD INTEL · ${distance}M`;
+      } else if (Game.enemiesAlive > 0) {
+        objective.textContent = `DISTRICT ${Game.wave}/${Game.maxWave} · CLEAR ${Game.enemiesAlive} HOSTILES`;
+      }
+    }
     this.showReloadPrompt(w.mag === 0 && w.reserve > 0);
   },
   updateCrosshair(spread) {
@@ -5604,6 +6068,18 @@ function checkWaveEnd() {
   Game.enemiesAlive = remaining;
   UI.update();
   if (remaining === 0 && Game.enemiesSpawned >= Game.enemiesTargetCount) {
+    if (!Net.enabled && Game.intelRecovered < Game.wave) {
+      if (!Game.pickups.some(pickup => pickup.type === 'intel')) {
+        const locations = [
+          [0, -72], [0, -32], [-64, 0], [64, 0], [0, 72],
+        ];
+        const [x, z] = locations[(Game.wave - 1) % locations.length];
+        Game.pickups.push(new Pickup(new THREE.Vector3(x, 0, z), 'intel'));
+      }
+      document.getElementById('objectiveText').textContent = 'RECOVER FIELD INTEL';
+      UI.update();
+      return;
+    }
     Game.waveActive = false;
     if (Game.wave >= Game.maxWave) {
       victory();
@@ -5625,6 +6101,29 @@ function checkWaveEnd() {
 // LEVEL CLEAR / RESET
 // ============================================================
 function clearLevel() {
+  for (const pedestrian of Game.pedestrians) Game.scene.remove(pedestrian.root);
+  Game.pedestrians = [];
+  for (const vehicle of Game.vehicles) {
+    Game.scene.remove(vehicle.root);
+    vehicle.root.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.geometry.dispose();
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      materials.forEach(material => material.dispose());
+    });
+  }
+  Game.vehicles = [];
+  Game.drivingVehicle = null;
+  if (Game.avatar) {
+    Game.scene.remove(Game.avatar.root);
+    Game.avatar.root.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.geometry.dispose();
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      materials.forEach(material => material.dispose());
+    });
+    Game.avatar = null;
+  }
   // Remove multiplayer remote players (but keep Net connection alive)
   if (Net.remotePlayers) {
     Object.keys(Net.remotePlayers).forEach(id => Net.removeRemotePlayer(id));
@@ -5719,10 +6218,12 @@ async function startGame() {
   buildLevel();
 
   Game.player = new Player();
+  createPlayerAvatar();
   if (!Game.scene.children.includes(Game.camera)) {
     Game.scene.add(Game.camera);
   }
   WeaponView.init();
+  WeaponView.group.visible = false;
 
   // Reset weapon switch UI
   document.querySelectorAll('.ws-btn').forEach(b => {
@@ -5731,6 +6232,7 @@ async function startGame() {
 
   Game.score = 0;
   Game.kills = 0;
+  Game.intelRecovered = 0;
   Game.wave = 0;
 
   UI.show();
@@ -5740,7 +6242,7 @@ async function startGame() {
   Device.checkOrient();
 
   if (!Device.isMobile) {
-    try { Game.renderer.domElement.requestPointerLock(); } catch(e) {}
+    requestGamePointerLock();
   }
 
   setTimeout(() => startWave(1), 600);
@@ -5768,10 +6270,12 @@ async function startGameAsPeer() {
   buildLevel();
 
   Game.player = new Player();
+  createPlayerAvatar();
   if (!Game.scene.children.includes(Game.camera)) {
     Game.scene.add(Game.camera);
   }
   WeaponView.init();
+  WeaponView.group.visible = false;
 
   document.querySelectorAll('.ws-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.weapon === 'rifle');
@@ -5779,6 +6283,7 @@ async function startGameAsPeer() {
 
   Game.score = 0;
   Game.kills = 0;
+  Game.intelRecovered = 0;
   Game.wave = 0;
   Game.enemies = []; // peer enemies are mirrored from host snapshots
 
@@ -5789,7 +6294,7 @@ async function startGameAsPeer() {
   Device.checkOrient();
 
   if (!Device.isMobile) {
-    try { Game.renderer.domElement.requestPointerLock(); } catch(e) {}
+    requestGamePointerLock();
   }
   // No startWave — peer is read-only for enemies
 }
@@ -5812,6 +6317,7 @@ async function startGameDeathmatch() {
   buildLevel();
 
   Game.player = new Player();
+  createPlayerAvatar();
   // Spawn host at random spawn point in DM
   const sp = Net.randomSpawnPoint();
   Game.player.position.copy(sp);
@@ -5819,6 +6325,7 @@ async function startGameDeathmatch() {
     Game.scene.add(Game.camera);
   }
   WeaponView.init();
+  WeaponView.group.visible = false;
 
   document.querySelectorAll('.ws-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.weapon === 'rifle');
@@ -5826,6 +6333,7 @@ async function startGameDeathmatch() {
 
   Game.score = 0;
   Game.kills = 0;
+  Game.intelRecovered = 0;
   Game.wave = 0;
   Game.enemies = []; // no AI in DM
 
@@ -5840,7 +6348,7 @@ async function startGameDeathmatch() {
   Device.checkOrient();
 
   if (!Device.isMobile) {
-    try { Game.renderer.domElement.requestPointerLock(); } catch(e) {}
+    requestGamePointerLock();
   }
 }
 
@@ -5863,12 +6371,14 @@ async function startGameDeathmatchAsPeer() {
   buildLevel();
 
   Game.player = new Player();
+  createPlayerAvatar();
   const sp = Net.randomSpawnPoint();
   Game.player.position.copy(sp);
   if (!Game.scene.children.includes(Game.camera)) {
     Game.scene.add(Game.camera);
   }
   WeaponView.init();
+  WeaponView.group.visible = false;
 
   document.querySelectorAll('.ws-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.weapon === 'rifle');
@@ -5876,6 +6386,7 @@ async function startGameDeathmatchAsPeer() {
 
   Game.score = 0;
   Game.kills = 0;
+  Game.intelRecovered = 0;
   Game.wave = 0;
   Game.enemies = [];
 
@@ -5890,7 +6401,7 @@ async function startGameDeathmatchAsPeer() {
   Device.checkOrient();
 
   if (!Device.isMobile) {
-    try { Game.renderer.domElement.requestPointerLock(); } catch(e) {}
+    requestGamePointerLock();
   }
 }
 
@@ -5905,6 +6416,14 @@ function togglePause() {
     if (!Device.isMobile) {
       try { Game.renderer.domElement.requestPointerLock(); } catch(e) {}
     }
+  }
+}
+
+function requestGamePointerLock(): void {
+  try {
+    void Promise.resolve(Game.renderer.domElement.requestPointerLock()).catch(() => {});
+  } catch {
+    return;
   }
 }
 
@@ -5989,6 +6508,7 @@ function animate() {
   if (Game.state === 'playing') {
     updateActiveStreetLights();
     Game.player.update(dt);
+    if (!Game.drivingVehicle) updateCityPedestrians(dt);
     WeaponView.tick(dt);
 
     for (let i = Game.enemies.length - 1; i >= 0; i--) {

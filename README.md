@@ -94,6 +94,12 @@ redirect URI. The API applies the initial SQL migration on cold start.
   mobile controls. The gameplay engine keeps stable DOM IDs for its existing
   imperative UI updates; `index.html` is only the app mount point and document
   shell, with application styles loaded from `src/styles.css`.
+- Solo missions now continue from clearing each district into recovering a
+  field-intel cache, with a HUD waypoint, score bonus, and connected city
+  streets on mobile.
+- The browser game is transitioning from first-person wave survival to a
+  third-person city-action experience with a player avatar, follow camera,
+  enterable drivable cars, walking city residents, and district objectives.
 - Rendering quality, particle effects, and rain/snow simulation are separated
   into `src/game/` modules. The renderer adjusts pixel ratio when sustained frame
   times are high, and skips scene rendering while the game is idle.

@@ -106,11 +106,13 @@ export function GameOverlay() {
         <div className="objective">
           <div className="objective-label">OBJECTIVE</div>
           <div className="objective-text" id="objectiveText">ELIMINATE HOSTILES IN AREA</div>
+          <div className="vehicle-prompt" id="vehiclePrompt" />
         </div>
 
         <div className="game-stats">
-          <div className="stat-line"><span>WAVE</span><span id="waveNum">1</span></div>
+          <div className="stat-line"><span>DISTRICT</span><span id="waveNum">1</span></div>
           <div className="stat-line"><span>HOSTILES</span><span id="enemyCount">0</span></div>
+          <div className="stat-line"><span>INTEL</span><span id="intelNum">0/5</span></div>
           <div className="stat-line"><span>SCORE</span><span id="scoreNum">0</span></div>
           <div className="stat-line"><span>KILLS</span><span id="killNum">0</span></div>
         </div>

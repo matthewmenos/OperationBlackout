@@ -121,6 +121,8 @@
   }
   .objective-label { color: #00ff8c; font-family: 'Black Ops One'; font-size: 10px; }
   .objective-text { color: #fff; margin-top: 2px; font-size: 11px; }
+  .vehicle-prompt { display: none; color: #ffd166; margin-top: 5px; font-size: 9px; font-weight: 800; letter-spacing: 1px; }
+  .vehicle-prompt.visible { display: block; }
 
   /* Top Right — Game stats */
   .game-stats {

@@ -7,6 +7,8 @@ export interface GameSnapshot {
   kills: number;
   wave: number;
   hostiles: number;
+  intelRecovered: number;
+  objective: string;
   weapon: string;
   ammo: number;
   reserve: number;
@@ -64,6 +66,8 @@ interface BuildingBounds {
   halfDepth: number;
 }
 
+type MissionPhase = 'combat' | 'intel' | 'break';
+
 const WEAPON_LOADOUT: Omit<WeaponState, 'mag' | 'reserve'>[] = [
   { name: 'M4 CARBINE', damage: 34, fireRate: 115, magSize: 30, reloadMs: 1450, aimFov: 48, automatic: true },
   { name: 'M9 PISTOL', damage: 46, fireRate: 260, magSize: 12, reloadMs: 1150, aimFov: 48, automatic: false },
@@ -107,6 +111,9 @@ export class MobileGame {
   private jumpOffset = 0;
   private recoil = 0;
   private waveBreakAt = 0;
+  private missionPhase: MissionPhase = 'combat';
+  private intelRecovered = 0;
+  private intelCache: THREE.Group | null = null;
   private paused = false;
   private finished = false;
   private disposed = false;
@@ -273,10 +280,23 @@ export class MobileGame {
     road.position.y = 0;
     this.scene.add(road);
 
+    const crossStreet = new THREE.Mesh(
+      new THREE.PlaneGeometry(210, 13),
+      new THREE.MeshStandardMaterial({ color: 0x333b43, roughness: 0.88 }),
+    );
+    crossStreet.rotation.x = -Math.PI / 2;
+    crossStreet.position.y = 0.008;
+    this.scene.add(crossStreet);
+
     const laneMaterial = new THREE.MeshBasicMaterial({ color: 0xd4a744 });
     for (let z = -95; z <= 95; z += 13) {
       const laneMarker = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.015, 6), laneMaterial);
       laneMarker.position.set(0, 0.012, z);
+      this.scene.add(laneMarker);
+    }
+    for (let x = -95; x <= 95; x += 13) {
+      const laneMarker = new THREE.Mesh(new THREE.BoxGeometry(6, 0.015, 0.12), laneMaterial);
+      laneMarker.position.set(x, 0.014, 0);
       this.scene.add(laneMarker);
     }
 
@@ -346,6 +366,7 @@ export class MobileGame {
   }
 
   private spawnWave(): void {
+    this.missionPhase = 'combat';
     const count = 3 + this.wave;
     for (let index = 0; index < count; index++) {
       const angle = (index / count) * Math.PI * 2 + this.wave * 0.47;
@@ -415,8 +436,8 @@ export class MobileGame {
     const nextZ = this.camera.position.z + (forwardZ * moveY + rightZ * moveX) * speed * delta;
     if (this.canMoveTo(nextX, this.camera.position.z)) this.camera.position.x = nextX;
     if (this.canMoveTo(this.camera.position.x, nextZ)) this.camera.position.z = nextZ;
-    this.camera.position.x = THREE.MathUtils.clamp(this.camera.position.x, -68, 68);
-    this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, -76, 76);
+    this.camera.position.x = THREE.MathUtils.clamp(this.camera.position.x, -94, 94);
+    this.camera.position.z = THREE.MathUtils.clamp(this.camera.position.z, -94, 94);
 
     this.verticalVelocity -= 12 * delta;
     this.jumpOffset = Math.max(0, this.jumpOffset + this.verticalVelocity * delta);
@@ -463,17 +484,79 @@ export class MobileGame {
       }
     }
 
-    if (this.targets.length === 0 && this.waveBreakAt === 0) {
-      if (this.wave >= 5) {
-        this.finish('victory');
-      } else {
+    if (this.targets.length === 0 && this.missionPhase === 'combat') {
+      this.spawnIntelCache();
+    }
+
+    if (this.missionPhase === 'intel' && this.intelCache) {
+      this.intelCache.rotation.y += delta * 1.4;
+      const distance = playerPosition.distanceTo(this.intelCache.position);
+      if (distance < 2.4) {
+        const collectedCache = this.intelCache;
+        this.scene.remove(collectedCache);
+        this.intelCache = null;
+        collectedCache.traverse((object) => {
+          if (object instanceof THREE.Mesh) {
+            object.geometry.dispose();
+            const materials = Array.isArray(object.material) ? object.material : [object.material];
+            materials.forEach((material) => material.dispose());
+          }
+        });
+        this.intelRecovered++;
+        this.score += 500;
+        this.missionPhase = 'break';
         this.waveBreakAt = now + 1900;
       }
-    } else if (this.waveBreakAt > 0 && now >= this.waveBreakAt) {
+    }
+
+    if (this.missionPhase === 'break' && now >= this.waveBreakAt) {
       this.waveBreakAt = 0;
+      if (this.wave >= 5) {
+        this.finish('victory');
+        return;
+      }
       this.wave++;
       this.spawnWave();
     }
+  }
+
+  private spawnIntelCache(): void {
+    const locations: Array<[number, number]> = [
+      [0, -68],
+      [0, -28],
+      [-58, 0],
+      [58, 0],
+      [0, 68],
+    ];
+    const [x, z] = locations[(this.wave - 1) % locations.length];
+    const cache = new THREE.Group();
+    const crystal = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.48, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0x7affea,
+        emissive: 0x14bba8,
+        emissiveIntensity: 1.8,
+        metalness: 0.2,
+        roughness: 0.24,
+      }),
+    );
+    crystal.position.y = 1.05;
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.85, 0.045, 6, 24),
+      new THREE.MeshBasicMaterial({ color: 0x7affea }),
+    );
+    ring.position.y = 0.12;
+    ring.rotation.x = Math.PI / 2;
+    const beacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.32, 1.5, 8, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0x56ffe4, transparent: true, opacity: 0.16, side: THREE.DoubleSide }),
+    );
+    beacon.position.y = 0.85;
+    cache.add(crystal, ring, beacon);
+    cache.position.set(x, 0, z);
+    this.scene.add(cache);
+    this.intelCache = cache;
+    this.missionPhase = 'intel';
   }
 
   private canMoveTo(x: number, z: number): boolean {
@@ -530,6 +613,26 @@ export class MobileGame {
 
   private snapshot(): GameSnapshot {
     const weapon = this.weapons[this.weaponIndex];
+    let objective = 'CLEAR HOSTILES';
+    if (this.missionPhase === 'intel' && this.intelCache) {
+      const distance = Math.round(this.camera.position.distanceTo(this.intelCache.position));
+      let relativeBearing = Math.atan2(
+        this.intelCache.position.x - this.camera.position.x,
+        this.camera.position.z - this.intelCache.position.z,
+      ) - this.yaw;
+      while (relativeBearing > Math.PI) relativeBearing -= Math.PI * 2;
+      while (relativeBearing < -Math.PI) relativeBearing += Math.PI * 2;
+      const direction = Math.abs(relativeBearing) < Math.PI / 4
+        ? 'AHEAD'
+        : Math.abs(relativeBearing) > Math.PI * 3 / 4
+          ? 'BEHIND'
+          : relativeBearing > 0
+          ? 'RIGHT'
+          : 'LEFT';
+      objective = `RECOVER INTEL · ${distance}M ${direction}`;
+    } else if (this.missionPhase === 'break') {
+      objective = 'DISTRICT SECURED';
+    }
     return {
       health: this.health,
       armor: this.armor,
@@ -537,6 +640,8 @@ export class MobileGame {
       kills: this.kills,
       wave: this.wave,
       hostiles: this.targets.length,
+      intelRecovered: this.intelRecovered,
+      objective,
       weapon: weapon.name,
       ammo: weapon.mag,
       reserve: weapon.reserve,
